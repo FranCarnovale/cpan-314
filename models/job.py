@@ -1,0 +1,58 @@
+import csv
+
+class Job:
+    def __init__(self, job_id: str, company_id: str, company_name: str, company_website: str, job_url: str, title: str,
+                 skills_required: str, certifications_required: str, experience_level: str, salary_min: float,
+                 salary_max: float, location: str, employment_type: str, post_date: str, scraped_date: str):
+        self.job_id = job_id
+        self.company_id = company_id
+        self.company_name = company_name
+        self.company_website = company_website
+        self.job_url = job_url
+        self.title = title
+        self.skills_required = skills_required
+        self.certifications_required = certifications_required
+        self.experience_level = experience_level
+        self.salary_min = salary_min
+        self.salary_max = salary_max
+        self.location = location
+        self.employment_type = employment_type
+        self.post_date = post_date
+        self.scraped_date = scraped_date
+
+        self.REQUIRED_JOB_FIELDS = [
+            "company_name",
+            "company_website",
+            "job_url",
+        ]
+
+    def extract_skills(self) -> list[str]:
+        return [skill.strip() for skill in self.skills_required.split(",") if skill.strip()]
+    
+    def extract_certifications(self) -> list[str]:
+        return [cert.strip() for cert in self.certifications_required.split(",") if cert.strip()]
+    
+    def validate_data(self) -> bool:
+        for field in self.REQUIRED_JOB_FIELDS:
+            if not getattr(self, field):
+                return False
+        return True
+    
+    def to_csv_row(self) -> dict[str, str]:
+        return {
+            "job_id": self.job_id,
+            "company_id": self.company_id,
+            "company_name": self.company_name,
+            "company_website": self.company_website,
+            "job_url": self.job_url,
+            "title": self.title,
+            "skills_required": self.skills_required,
+            "certifications_required": self.certifications_required,
+            "experience_level": self.experience_level,
+            "salary_min": self.salary_min,
+            "salary_max": self.salary_max,
+            "location": self.location,
+            "employment_type": self.employment_type,
+            "post_date": self.post_date,
+            "scraped_date": self.scraped_date,
+        }
