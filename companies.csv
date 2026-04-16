@@ -1,0 +1,22 @@
+company_id,name,website,industry_highlevel,industry_subcategory,category,location,date_added,last_validated
+skydio,Skydio,https://www.skydio.com,Drone Manufacturing,Autonomous Drones,North American Drone Maker,"Redwood City, CA, USA",2026-04-16,2026-04-16
+aerovironment,AeroVironment,https://www.avinc.com,Drone Manufacturing,Tactical/Defense Drones,North American Drone Maker,"Simi Valley, CA, USA",2026-04-16,2026-04-16
+autel_robotics,Autel Robotics,https://www.autelrobotics.com,Drone Manufacturing,Commercial/Enterprise Drones,North American Drone Maker,"Bothell, WA, USA",2026-04-16,2026-04-16
+zipline,Zipline,https://www.flyzipline.com,Drone Manufacturing,Autonomous Delivery,North American Drone Maker,"South San Francisco, CA, USA",2026-04-16,2026-04-16
+matternet,Matternet,https://mttr.net,Drone Manufacturing,Medical Delivery,North American Drone Maker,"Mountain View, CA, USA",2026-04-16,2026-04-16
+draganfly,Draganfly,https://draganfly.com,Drone Manufacturing,Public Safety/Defense,Canadian Drone Maker,"Saskatoon, SK, Canada",2026-04-16,2026-04-16
+drone_delivery_canada,Drone Delivery Canada,https://dronedeliverycanada.com,Drone Manufacturing,Autonomous Delivery Logistics,Canadian Drone Maker,"Vaughan, ON, Canada",2026-04-16,2026-04-16
+ara_robotics,ARA Robotics,https://www.ara-uas.com,Drone Manufacturing,Defense/Commercial RPAS,Canadian Drone Maker,"Montreal, QC, Canada",2026-04-16,2026-04-16
+volatus_aerospace,Volatus Aerospace,https://volatusaerospace.com,Drone Manufacturing,Full-Service Drone Solutions,Canadian Drone Maker,"Ontario, Canada",2026-04-16,2026-04-16
+aeromao,Aeromao,https://aeromao.com,Drone Manufacturing,Fixed-Wing UAVs,Canadian Drone Maker,Canada,2026-04-16,2026-04-16
+skyx_systems,SkyX Systems,https://www.skyx.com,Drone Manufacturing,VTOL Inspection Drones,Canadian Drone Maker,"Markham, ON, Canada",2026-04-16,2026-04-16
+indro_robotics,InDro Robotics,https://indrorobotics.ca,Drone Manufacturing,Aerial/Ground/Marine Robotics,Canadian Drone Maker,"Victoria, BC, Canada",2026-04-16,2026-04-16
+micropilot,MicroPilot,https://www.micropilot.com,Drone Technology,UAV Autopilots,Canadian Drone Maker,"Winkler, MB, Canada",2026-04-16,2026-04-16
+candrone,Candrone,https://www.candrone.com,Drone Services,Distribution/Services,Canadian Drone Maker,"Burnaby, BC, Canada",2026-04-16,2026-04-16
+aurora_aerial,Aurora Aerial,https://www.auroraaerial.com,Drone Manufacturing,Custom Heavy-Lift Drones,Canadian Drone Maker,Canada,2026-04-16,2026-04-16
+airmatrix,AirMatrix,https://www.airmatrix.aero,Drone Technology,Traffic Management Software,Canadian Service/Tech Company,"Toronto, ON, Canada",2026-04-16,2026-04-16
+kraken_robotics,Kraken Robotics,https://krakenrobotics.com,Drone Technology,Subsea/Maritime Robotics,Canadian Service/Tech Company,"St. John's, NL, Canada",2026-04-16,2026-04-16
+spexi,Spexi,https://spexi.io,Drone Services,Aerial Imagery Provider,Canadian Service/Tech Company,"Vancouver, BC, Canada",2026-04-16,2026-04-16
+hydro_quebec,Hydro-Québec,https://www.hydroquebec.com,Utility,Electric Utility with Drone Program,Utility with Drone Program,"Quebec, Canada",2026-04-16,2026-04-16
+hydro_one,Hydro One,https://www.hydroone.com,Utility,Electric Utility with Drone Program,Utility with Drone Program,"Ontario, Canada",2026-04-16,2026-04-16
+bc_hydro,BC Hydro,https://www.bchydro.com,Utility,Electric Utility with Drone Program,Utility with Drone Program,"British Columbia, Canada",2026-04-16,2026-04-16
