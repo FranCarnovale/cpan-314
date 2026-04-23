@@ -1,5 +1,5 @@
-
-
+from urllib.parse import urlparse
+import requests
 
 class Company:
     def __init__(self, company_id: str, name: str, website: str, industry_highlevel: str, industry_subcategory: str,
@@ -20,11 +20,36 @@ class Company:
             "website",
         ]
     
-    def validate_url() -> bool:
-        pass
+    def validate_url(self) -> bool:
+        if not self.website or not self.website.strip():
+            return False
+        parsed = urlparse(self.website.strip())
+        return bool(parsed.scheme and parsed.netloc)
 
-    def get_careers_page() -> str:
-        pass
+    def get_careers_page(self) -> str:
+        if not self.validate_url():
+            return ""
+        base = self.website.rstrip("/")
+        common_paths = [
+            "/careers",
+            "/jobs",
+            "/about/careers",
+            "/company/careers",
+            "/join-us",
+            "/work-with-us",
+        ]
+        for path in common_paths:
+            url = base + path
+            try:
+                response = requests.head(url, timeout=5)
+                if response.status_code == 200:
+                    return url
+                response = requests.get(url, timeout=5)
+                if response.status_code == 200:
+                    return url
+            except requests.RequestException:
+                continue
+        return ""
 
     def to_csv_row(self) -> dict[str, str]:
         return {

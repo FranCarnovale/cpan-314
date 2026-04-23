@@ -1,7 +1,11 @@
-import datetime
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+import matplotlib.pyplot as plt
 
 class Report:
-    def __init__(self, report_type: str, date_generated: datetime.date, top_skills: dict, top_certifications: dict, 
+    def __init__(self, report_type: str, date_generated: date, top_skills: dict, top_certifications: dict, 
                  salary_analysis: dict, industry_breakdown: dict, regional_breakdown: dict):
         self.report_type = report_type
         self.date_generated = date_generated
@@ -61,5 +65,77 @@ class Report:
         </body>    
         </html>"""
     
-    def export_visualization(self):
-        pass
+    def export_visualizations(self, output_dir: str = "reports/visualizations") -> list[Path]:
+        output_path = Path(output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+
+        saved_files = []
+
+        if self.top_skills:
+            file_path = output_path / "top_skills.png"
+            self._save_bar_chart(
+                data=self.top_skills,
+                title="Top Skills",
+                xlabel="Skill",
+                ylabel="Count",
+                file_path=file_path,
+            )
+            saved_files.append(file_path)
+
+        if self.top_certifications:
+            file_path = output_path / "top_certifications.png"
+            self._save_bar_chart(
+                data=self.top_certifications,
+                title="Top Certifications",
+                xlabel="Certification",
+                ylabel="Count",
+                file_path=file_path,
+            )
+            saved_files.append(file_path)
+
+        if self.industry_breakdown:
+            file_path = output_path / "industry_breakdown.png"
+            self._save_pie_chart(
+                data=self.industry_breakdown,
+                title="Industry Breakdown",
+                file_path=file_path,
+            )
+            saved_files.append(file_path)
+
+        if self.regional_breakdown:
+            file_path = output_path / "regional_breakdown.png"
+            self._save_bar_chart(
+                data=self.regional_breakdown,
+                title="Regional Breakdown",
+                xlabel="Region",
+                ylabel="Count",
+                file_path=file_path,
+            )
+            saved_files.append(file_path)
+
+        return saved_files
+
+    def _save_bar_chart(self, data: dict, title: str, xlabel: str, ylabel: str, file_path: Path) -> None:
+        labels = list(data.keys())
+        values = list(data.values())
+
+        plt.figure(figsize=(10, 6))
+        plt.bar(labels, values)
+        plt.title(title)
+        plt.xlabel(xlabel)
+        plt.ylabel(ylabel)
+        plt.xticks(rotation=45, ha="right")
+        plt.tight_layout()
+        plt.savefig(file_path)
+        plt.close()
+
+    def _save_pie_chart(self, data: dict, title: str, file_path: Path) -> None:
+        labels = list(data.keys())
+        values = list(data.values())
+
+        plt.figure(figsize=(8, 8))
+        plt.pie(values, labels=labels, autopct="%1.1f%%")
+        plt.title(title)
+        plt.tight_layout()
+        plt.savefig(file_path)
+        plt.close()

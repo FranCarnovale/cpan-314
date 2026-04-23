@@ -6,6 +6,7 @@ class Logger:
         self.log_file_path = Path(log_file_path)
         self.log_level = log_level.upper()
         self.log_file_path.parent.mkdir(parents=True, exist_ok=True) # creates directory if it doesn't exist
+        self.logs = []
 
     def _write(self, level: str, message: str):
         levels = ["INFO", "WARNING", "ERROR"]
@@ -15,7 +16,11 @@ class Logger:
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         log_entry = f"[{timestamp}] [{level}] {message}"
         print(log_entry)
-
+        self.logs.append({
+            "timestamp": timestamp,
+            "level": level,
+            "message": message
+        })
         with self.log_file_path.open("a", encoding="utf-8") as f:
             f.write(log_entry + "\n")
 
@@ -28,7 +33,16 @@ class Logger:
     def log_error(self, message: str):
         self._write("ERROR", message)
     
-    # not sure what this function should do
     def get_error_summary(self) -> dict:
-        pass
+        summary = {
+            "INFO": 0,
+            "WARNING": 0,
+            "ERROR": 0
+        }    
+        for log in self.logs:
+            level = log["level"]
+            if level in summary:
+                summary[level] += 1
+        return summary
+    
     
