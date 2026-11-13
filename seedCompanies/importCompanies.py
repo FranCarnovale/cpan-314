@@ -1,5 +1,32 @@
 from datetime import datetime
 from models.company import Company
+# company_id -> (drone_segment, needs_review). Segments are Commercial, Defense,
+# Dual use or Other; anything unclear is "Other" and flagged for a person to check.
+DRONE_SEGMENTS = {
+    "skydio": ("Dual use", False),
+    "aerovironment": ("Defense", False),
+    "autel_robotics": ("Commercial", False),
+    "zipline": ("Commercial", False),
+    "matternet": ("Commercial", False),
+    "draganfly": ("Dual use", False),
+    "drone_delivery_canada": ("Commercial", False),
+    "ara_robotics": ("Dual use", False),
+    "volatus_aerospace": ("Other", True),
+    "aeromao": ("Other", True),
+    "skyx_systems": ("Commercial", False),
+    "indro_robotics": ("Dual use", True),
+    "micropilot": ("Other", True),
+    "candrone": ("Commercial", False),
+    "aurora_aerial": ("Commercial", False),
+    "airmatrix": ("Other", True),
+    "kraken_robotics": ("Other", True),
+    "spexi": ("Commercial", False),
+    "hydro_quebec": ("Commercial", False),
+    "hydro_one": ("Commercial", False),
+    "bc_hydro": ("Commercial", False),
+}
+
+
 def generate_company_id(name: str) -> str:
     return name.lower().replace(" ", "_").replace(".", "").replace("-", "_")
  
@@ -251,5 +278,8 @@ def create_companies():
             last_validated=current_date
         ),
     ]
-    
+
+    for company in companies:
+        company.drone_segment, company.needs_review = DRONE_SEGMENTS.get(company.company_id, ("Other", True))
+
     return companies

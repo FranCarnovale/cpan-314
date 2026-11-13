@@ -7,8 +7,10 @@ A pipeline that scrapes drone industry job postings from company career pages an
 Reads a list of companies, finds their careers page, pulls job posting links, extracts the text, parses out structured fields, and appends each result to `jobs.csv`. Duplicates are skipped automatically using a hash-based job ID.
 
 ```
-companies.csv -> find careers URL -> extract job links -> parse fields -> jobs.csv
+companies.csv -> find careers URL -> extract job links -> parse fields -> jobs.csv -> reports/
 ```
+
+After scraping, the pipeline builds a job market report (top skills, top certifications, drone segment, region, posting freshness, companies flagged for review) under `reports/`.
 
 ---
 
@@ -20,10 +22,11 @@ Install with pip from the project root:
 pip install -r requirements.txt
 ```
 
-The project uses two libraries:
+The project uses three libraries:
 
 - `requests` - HTTP requests for fetching pages
 - `beautifulsoup4` - HTML parsing to extract links and text
+- `matplotlib` - charts for the report
 
 Python 3.10 or higher is required (uses union type hints and `match` statements).
 
@@ -45,8 +48,14 @@ cpan-314/
 ├── seedCompanies/
 │   ├── importCompanies.py   # Defines the list of seed companies
 │   └── runImport.py         # Writes seed companies to companies.csv
+├── analytics/
+│   └── analytics_engine.py  # Turns jobs + companies into a Report
+├── tests/
+│   └── test_pipeline.py     # Unit tests (no network needed)
 ├── companies.csv            # Input: list of companies to scrape
 ├── jobs.csv                 # Output: scraped and parsed job records
+├── jobs_rejected.csv        # Rows removed from jobs.csv because they were not job postings
+├── reports/                 # Output: report (Markdown, HTML) and charts
 └── requirements.txt
 ```
 
@@ -73,6 +82,30 @@ Company: Drone Delivery Canada | https://dronedeliverycanada.com
   Saved: [Senior] Software Engineer
   Skipped (duplicate): Flight Operations Technician
   1/4 jobs saved for Drone Delivery Canada.
+```
+
+Pages that are not a single job posting (careers landing pages, benefits pages and so on) are skipped. A page counts as a posting when it publishes schema.org `JobPosting` data or its URL has the shape of one posting (for example `/jobs/<id>`).
+
+When scraping finishes, the report is written to `reports/job_market_report.md`, `reports/job_market_report.html` and `reports/visualizations/`.
+
+### Rebuild the report without scraping
+
+```bash
+python -m jobScraper.run_job_scraper --report-only
+```
+
+### Re-parse the jobs already saved
+
+Re-fetches every job in `jobs.csv` and re-parses it with the current parser. A row is only updated if its page still shows the same job title; postings that were taken down are left as they are.
+
+```bash
+python -m jobScraper.run_job_scraper --refresh
+```
+
+### Run the tests
+
+```bash
+python -m unittest discover tests -v
 ```
 
 ### Seed or reset the companies list
@@ -108,6 +141,8 @@ Company(
 ),
 ```
 
+Then add the company to `DRONE_SEGMENTS` at the top of the same file with its segment (`Commercial`, `Defense`, `Dual use` or `Other`) and whether a person should review it. A company left out of `DRONE_SEGMENTS` is saved as `Other` and flagged for review.
+
 ---
 
 ## How to update jobs
@@ -127,6 +162,8 @@ Company(
 Represents a single company in `companies.csv`.
 
 Required fields for a valid company: `company_id`, `name`, `website`.
+
+`drone_segment` is one of `Commercial`, `Defense`, `Dual use` or `Other`. `needs_review` marks companies whose place in the drone industry is unclear; they are listed in the report under "Companies Flagged for Review".
 
 `validate_url()` and `get_careers_page()` are stubs and not currently implemented. Career page discovery is handled by `JobScraper.find_careers_url()` in `job_scraper.py`.
 

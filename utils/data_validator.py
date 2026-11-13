@@ -7,7 +7,7 @@ class DataValidator:
                  validation_rules: dict | None = None, logger: Logger | None = None):
         self.min_skills = min_skills
         self.required_fields = required_fields or [
-            "company_name", "company_website", "url", "title"
+            "company_name", "company_website", "job_url", "title"
         ]
         self.validation_rules = validation_rules or {}
         self.logger = logger or Logger()

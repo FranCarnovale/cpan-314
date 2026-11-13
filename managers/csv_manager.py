@@ -14,6 +14,8 @@ class CSVManager:
             "location",
             "date_added",
             "last_validated",
+            "drone_segment",
+            "needs_review",
         ]
         self.JOBS_HEADERS = [
             "job_id",
@@ -78,6 +80,9 @@ class CSVManager:
     def read_jobs(self) -> list[Job]:
         valid_jobs = []
         for row in self._read_csv(self.jobs_file_path):
+            # CSV values are text; salaries must be numbers for the analytics comparisons.
+            row["salary_min"] = float(row["salary_min"] or 0)
+            row["salary_max"] = float(row["salary_max"] or 0)
             job = Job(**row)
             if job.validate_data():
                 valid_jobs.append(job)

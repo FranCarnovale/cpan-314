@@ -2,8 +2,11 @@ from urllib.parse import urlparse
 import requests
 
 class Company:
+    SEGMENTS = ("Commercial", "Defense", "Dual use", "Other")
+
     def __init__(self, company_id: str, name: str, website: str, industry_highlevel: str, industry_subcategory: str,
-                 category: str, location: str, date_added: str, last_validated: str):
+                 category: str, location: str, date_added: str, last_validated: str,
+                 drone_segment: str = "Other", needs_review: str | bool = True):
         self.company_id = company_id
         self.name = name
         self.website = website
@@ -13,6 +16,9 @@ class Company:
         self.location = location
         self.date_added = date_added
         self.last_validated = last_validated
+        # Unknown or blank segments fall back to "Other" so they show up for review.
+        self.drone_segment = drone_segment if drone_segment in self.SEGMENTS else "Other"
+        self.needs_review = str(needs_review).strip().lower() in ("true", "1", "yes")
 
         self.REQUIRED_COMPANY_FIELDS = [
             "company_id",
@@ -62,4 +68,6 @@ class Company:
             "location": self.location,
             "date_added": self.date_added,
             "last_validated": self.last_validated,
+            "drone_segment": self.drone_segment,
+            "needs_review": str(self.needs_review),
         }

@@ -1,7 +1,9 @@
+import json
 import logging
 import random
 import re
 import time
+from datetime import date, datetime
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 from urllib.parse import urljoin, urlparse
@@ -9,6 +11,70 @@ from urllib.robotparser import RobotFileParser
 
 import requests
 from bs4 import BeautifulSoup
+
+# A standalone "City, Region" or "City, Region, Country" line, optionally followed
+# by extra detail after a dash or bar ("... - Full-time").
+LOCATION_LINE = re.compile(
+    r"^(?P<place>[A-Z][\w.'’ -]{1,40}(?:, [A-Z][\w.'’ -]{1,40})?, (?P<last>[A-Z][\w.' ]{1,30}?))"
+    r"\s*(?:[-–—|·•(].*)?$"
+)
+
+# Lower-cased final parts that confirm a line really is a location.
+KNOWN_REGIONS = {
+    "canada", "united states", "usa", "us", "u.s.", "united kingdom", "uk", "australia", "remote",
+    # Canadian provinces and territories
+    "alberta", "british columbia", "manitoba", "new brunswick", "newfoundland and labrador",
+    "nova scotia", "ontario", "prince edward island", "quebec", "québec", "saskatchewan",
+    "northwest territories", "nunavut", "yukon",
+    "ab", "bc", "mb", "nb", "nl", "ns", "on", "pe", "qc", "sk", "nt", "nu", "yt",
+    # US states
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut",
+    "delaware", "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa",
+    "kansas", "kentucky", "louisiana", "maine", "maryland", "massachusetts", "michigan",
+    "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada", "new hampshire",
+    "new jersey", "new mexico", "new york", "north carolina", "north dakota", "ohio",
+    "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina", "south dakota",
+    "tennessee", "texas", "utah", "vermont", "virginia", "washington", "west virginia",
+    "wisconsin", "wyoming",
+    "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi", "id", "il", "in", "ia",
+    "ks", "ky", "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj",
+    "nm", "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut", "vt",
+    "va", "wa", "wv", "wi", "wy", "dc",
+}
+
+# URL shapes used for a single posting, on hosted job boards and on company sites.
+JOB_URL_HINT = re.compile(
+    r"gh_jid=|jobs\.lever\.co/[^/]+/[^/?#]+|greenhouse\.io/.+/jobs/\d+|myworkdayjobs\.com/.+/job/|"
+    r"ashbyhq\.com/[^/]+/[^/?#]+|/(?:jobs?|career|positions?|openings?|vacanc(?:y|ies)|postings?)/[^/?#]{3,}",
+    re.IGNORECASE,
+)
+
+# Titles of careers landing pages, which are not postings.
+LANDING_TITLE = re.compile(r"^\W*(?:careers?\b|jobs\b|join (?:our|the) team|work with us|open (?:roles|positions))", re.IGNORECASE)
+
+
+def _page_key(url: str) -> str:
+    """Compares pages ignoring scheme, fragment, query string and trailing slash."""
+    parsed = urlparse(url.strip())
+    return f"{parsed.netloc.lower()}{parsed.path.rstrip('/').lower()}"
+
+
+def looks_like_job_posting(job_url: str, title: str = "", careers_url: str = "", has_job_schema: bool = False) -> bool:
+    """
+    True when a scraped page is a single job posting rather than a careers
+    landing page or an information page that happens to mention careers.
+
+    A page counts as a posting when it publishes JobPosting data, or when its
+    URL has the shape of a single posting. Pages that are only suspected to be
+    jobs are rejected: a wrong entry on the job board is worse than a missing one.
+    """
+    if careers_url and _page_key(job_url) == _page_key(careers_url):
+        return False
+    if LANDING_TITLE.search(title or ""):
+        return False
+    if has_job_schema:
+        return True
+    return bool(JOB_URL_HINT.search(job_url))
 
 
 @dataclass
@@ -204,6 +270,12 @@ class JobScraper:
 
             title = self._extract_title(soup)
 
+            # Read these before extracting text: _extract_custom_text removes
+            # <script> tags, which would delete the JSON-LD job data.
+            job_schema = self._find_job_posting_schema(soup)
+            post_date = self._extract_post_date(soup, job_schema)
+            location = self._extract_location(soup, job_schema)
+
             if platform == "lever":
                 job_text = self._extract_lever_text(soup)
             elif platform == "greenhouse":
@@ -221,7 +293,10 @@ class JobScraper:
                 "job_url": job_url,
                 "title": title,
                 "job_text": cleaned_text,
-                "platform": platform
+                "platform": platform,
+                "post_date": post_date,
+                "location": location,
+                "has_job_schema": bool(job_schema),
             }
 
         except Exception as error:
@@ -230,7 +305,10 @@ class JobScraper:
                 "job_url": job_url,
                 "title": "",
                 "job_text": "",
-                "platform": "unknown"
+                "platform": "unknown",
+                "post_date": "",
+                "location": "",
+                "has_job_schema": False,
             }
 
     def _extract_lever_links(self, soup: BeautifulSoup) -> List[str]:
@@ -365,6 +443,113 @@ class JobScraper:
 
         return self._extract_custom_text(soup)
 
+    def _find_job_posting_schema(self, soup: BeautifulSoup) -> dict:
+        """
+        Returns the page's schema.org JobPosting (JSON-LD) as a dict, or {}.
+        Applicant tracking systems publish this; it is the most reliable source
+        for the posting date and location.
+        """
+        def walk(node):
+            if isinstance(node, list):
+                for item in node:
+                    yield from walk(item)
+            elif isinstance(node, dict):
+                yield node
+                yield from walk(node.get("@graph", []))
+
+        for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            try:
+                data = json.loads(script.get_text() or "")
+            except (ValueError, TypeError):
+                continue
+            for item in walk(data):
+                item_type = item.get("@type", "")
+                types = item_type if isinstance(item_type, list) else [item_type]
+                if "JobPosting" in types:
+                    return item
+        return {}
+
+    def _extract_post_date(self, soup: BeautifulSoup, job_schema: Optional[dict] = None) -> str:
+        """
+        Returns the posting date as YYYY-MM-DD, or "" if the page does not state one.
+        Checks the JobPosting schema, <time datetime> tags, then visible
+        "Posted on ..." text. Dates in the future are rejected.
+        """
+        candidates: List[str] = []
+
+        if job_schema and job_schema.get("datePosted"):
+            candidates.append(str(job_schema["datePosted"]))
+
+        for tag in soup.find_all("time", attrs={"datetime": True}):
+            candidates.append(tag["datetime"])
+
+        page_text = soup.get_text(" ", strip=True)
+        posted = re.search(
+            r"\b(?:date\s+)?posted(?:\s+on)?\s*:?\s*"
+            r"(\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4}|\d{1,2} [A-Z][a-z]{2,8}\.? \d{4})",
+            page_text,
+            re.IGNORECASE,
+        )
+        if posted:
+            candidates.append(posted.group(1))
+
+        for value in candidates:
+            parsed = self._parse_date(value)
+            if parsed and parsed <= date.today():
+                return parsed.isoformat()
+
+        return ""
+
+    def _parse_date(self, value: str) -> Optional[date]:
+        value = value.strip()
+        iso = re.match(r"(\d{4})-(\d{2})-(\d{2})", value)
+        if iso:
+            try:
+                return date(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
+            except ValueError:
+                return None
+
+        cleaned = value.replace(",", "").replace(".", "")
+        for fmt in ("%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y"):
+            try:
+                return datetime.strptime(cleaned, fmt).date()
+            except ValueError:
+                continue
+        return None
+
+    def _extract_location(self, soup: BeautifulSoup, job_schema: Optional[dict] = None) -> str:
+        """
+        Returns the job location as the page states it ("City, Region, Country"),
+        or "" when it is not clearly stated. The parser falls back to keyword
+        matching on the body text in that case.
+        """
+        if job_schema:
+            if str(job_schema.get("jobLocationType", "")).upper() == "TELECOMMUTE":
+                return "Remote"
+            places = job_schema.get("jobLocation") or []
+            places = places if isinstance(places, list) else [places]
+            for place in places:
+                address = place.get("address") if isinstance(place, dict) else None
+                if isinstance(address, dict):
+                    country = address.get("addressCountry")
+                    if isinstance(country, dict):
+                        country = country.get("name")
+                    parts = [address.get("addressLocality"), address.get("addressRegion"), country]
+                    parts = [str(part).strip() for part in parts if part and str(part).strip()]
+                    if parts:
+                        return ", ".join(parts)
+
+        # Many career pages print the location as its own short line near the
+        # title, e.g. "San Mateo, California, United States - Full-time".
+        for index, line in enumerate(soup.stripped_strings):
+            if index > 400:
+                break
+            match = LOCATION_LINE.match(line)
+            if match and match.group("last").strip().lower() in KNOWN_REGIONS:
+                return match.group("place").strip()
+
+        return ""
+
     def _extract_title(self, soup: BeautifulSoup) -> str:
         """
         Extracts job title from H1 or page title.
@@ -442,7 +627,8 @@ class JobScraper:
         unique_urls = []
 
         for url in urls:
-            normalized = url.strip()
+            # A #fragment points inside the same page, so it is not a different job.
+            normalized = url.strip().split("#", 1)[0]
             if normalized and normalized not in seen:
                 seen.add(normalized)
                 unique_urls.append(normalized)

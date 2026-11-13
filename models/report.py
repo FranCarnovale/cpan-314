@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from datetime import date
+from html import escape
 from pathlib import Path
+import matplotlib
+matplotlib.use("Agg")  # charts are only saved to files, so no display is needed
 import matplotlib.pyplot as plt
 
 class Report:
-    def __init__(self, report_type: str, date_generated: date, top_skills: dict, top_certifications: dict, 
-                 salary_analysis: dict, industry_breakdown: dict, regional_breakdown: dict):
+    def __init__(self, report_type: str, date_generated: date, top_skills: dict, top_certifications: dict,
+                 salary_analysis: dict, industry_breakdown: dict, regional_breakdown: dict,
+                 segment_breakdown: dict | None = None, posting_freshness: dict | None = None,
+                 review_flags: dict | None = None):
         self.report_type = report_type
         self.date_generated = date_generated
         self.top_skills = top_skills or {}
@@ -14,56 +19,44 @@ class Report:
         self.salary_analysis = salary_analysis or {}
         self.industry_breakdown = industry_breakdown or {}
         self.regional_breakdown = regional_breakdown or {}
+        self.segment_breakdown = segment_breakdown or {}
+        self.posting_freshness = posting_freshness or {}
+        self.review_flags = review_flags or {}
+
+    def _sections(self) -> list[tuple[str, dict]]:
+        return [
+            ("Top Skills", self.top_skills),
+            ("Top Certifications", self.top_certifications),
+            ("Salary Analysis", self.salary_analysis),
+            ("Drone Segment Breakdown", self.segment_breakdown),
+            ("Industry Breakdown", self.industry_breakdown),
+            ("Regional Breakdown", self.regional_breakdown),
+            ("Posting Freshness", self.posting_freshness),
+            ("Companies Flagged for Review", self.review_flags),
+        ]
 
     def to_markdown(self) -> str:
         md = f"# {self.report_type} Report - {self.date_generated}\n\n"
-        md += "## Top Skills\n"
-        for skill, count in self.top_skills.items():
-            md += f"- {skill}: {count}\n"
-        md += "\n## Top Certifications\n"
-        for cert, count in self.top_certifications.items():
-            md += f"- {cert}: {count}\n"
-        md += "\n## Salary Analysis\n"
-        for key, value in self.salary_analysis.items():
-            md += f"- {key}: {value}\n"
-        md += "\n## Industry Breakdown\n"
-        for industry, count in self.industry_breakdown.items():
-            md += f"- {industry}: {count}\n"
-        md += "\n## Regional Breakdown\n"
-        for region, count in self.regional_breakdown.items():
-            md += f"- {region}: {count}\n"
+        for title, data in self._sections():
+            md += f"## {title}\n"
+            for key, value in data.items():
+                md += f"- {key}: {value}\n"
+            md += "\n"
         return md
-    
+
     def to_html(self) -> str:
-        return """
-        <html>
-        <head>
-            <title>{report_type} Report - {date_generated}</title>
-        </head>
-        <body>
-            <h1>{report_type} Report - {date_generated}</h1>
-            <h2>Top Skills</h2>
-            <ul>
-                {skills_list}
-            </ul>
-            <h2>Top Certifications</h2>
-            <ul>
-                {certifications_list}
-            </ul>
-            <h2>Salary Analysis</h2>
-            <ul>
-                {salary_list}
-            </ul>
-            <h2>Industry Breakdown</h2>
-            <ul>
-                {industry_list}
-            </ul>
-            <h2>Regional Breakdown</h2>
-            <ul>
-                {regional_list}
-            </ul>
-        </body>    
-        </html>"""
+        sections = ""
+        for title, data in self._sections():
+            items = "".join(f"<li>{escape(str(key))}: {escape(str(value))}</li>" for key, value in data.items())
+            sections += f"<h2>{escape(title)}</h2>\n<ul>\n{items}\n</ul>\n"
+        return f"""<html>
+<head>
+    <title>{escape(self.report_type)} Report - {self.date_generated}</title>
+</head>
+<body>
+    <h1>{escape(self.report_type)} Report - {self.date_generated}</h1>
+    {sections}</body>
+</html>"""
     
     def export_visualizations(self, output_dir: str = "reports/visualizations") -> list[Path]:
         output_path = Path(output_dir)
@@ -89,6 +82,15 @@ class Report:
                 title="Top Certifications",
                 xlabel="Certification",
                 ylabel="Count",
+                file_path=file_path,
+            )
+            saved_files.append(file_path)
+
+        if self.segment_breakdown and any(self.segment_breakdown.values()):
+            file_path = output_path / "segment_breakdown.png"
+            self._save_pie_chart(
+                data={k: v for k, v in self.segment_breakdown.items() if v},
+                title="Drone Segment Breakdown",
                 file_path=file_path,
             )
             saved_files.append(file_path)

@@ -5,6 +5,8 @@ from models import Job, Report, Company
 from datetime import date
 
 class AnalyticsEngine:
+    MIN_ANNUAL_SALARY = 10_000
+
     def __init__(self, jobs: List[Job], companies_data: dict[str, Company]):
         self.jobs = jobs
         self.companies_data = companies_data
@@ -17,12 +19,60 @@ class AnalyticsEngine:
             top_certifications=self._get_top_certifications(),
             salary_analysis=self._get_salary_analysis(),
             industry_breakdown=self._get_industry_breakdown(),
-            regional_breakdown=self._get_regional_breakdown()
+            regional_breakdown=self._get_regional_breakdown(),
+            segment_breakdown=self._get_segment_breakdown(),
+            posting_freshness=self._get_posting_freshness(),
+            review_flags=self._get_review_flags(),
         )
-    
+
     # Helpers
     def _get_today(self) -> date:
         return date.today()
+
+    def _company_for(self, job: Job) -> Company | None:
+        return self.companies_data.get(str(job.company_id))
+
+    def _get_segment_breakdown(self) -> dict:
+        # Jobs per drone segment (Commercial / Defense / Dual use / Other), using the company's segment.
+        counter = Counter()
+        for job in self.jobs:
+            company = self._company_for(job)
+            segment = company.drone_segment if company else "Other"
+            counter.update([segment])
+        return {segment: counter.get(segment, 0) for segment in Company.SEGMENTS}
+
+    def _days_since(self, value: str) -> int | None:
+        try:
+            return (self._get_today() - date.fromisoformat((value or "")[:10])).days
+        except ValueError:
+            return None
+
+    def _get_posting_freshness(self) -> dict:
+        # How fresh the jobs are. Many career pages do not publish a posting
+        # date, so the date we first saw the job is reported alongside it.
+        posted_ages = [age for job in self.jobs if (age := self._days_since(job.post_date)) is not None]
+        seen_ages = [age for job in self.jobs if (age := self._days_since(job.scraped_date)) is not None]
+
+        return {
+            "jobs_with_posting_date": len(posted_ages),
+            "jobs_without_posting_date": len(self.jobs) - len(posted_ages),
+            "average_days_since_posted": round(mean(posted_ages), 1) if posted_ages else "n/a",
+            "posted_in_last_30_days": sum(1 for age in posted_ages if age <= 30),
+            "average_days_since_first_seen": round(mean(seen_ages), 1) if seen_ages else "n/a",
+            "first_seen_in_last_30_days": sum(1 for age in seen_ages if age <= 30),
+        }
+
+    def _get_review_flags(self) -> dict:
+        # Companies a person should check: unclear segment, or not in companies.csv at all.
+        job_counts = Counter(str(job.company_id) for job in self.jobs)
+        flags = {}
+        for company_id, company in self.companies_data.items():
+            if company.needs_review:
+                flags[company.name] = f"{company.drone_segment}, {job_counts.get(company_id, 0)} job(s)"
+        for company_id, count in job_counts.items():
+            if company_id not in self.companies_data:
+                flags[company_id] = f"not in companies.csv, {count} job(s)"
+        return flags
     
     def _get_top_skills(self) -> dict:
         counter = Counter()
@@ -47,16 +97,17 @@ class AnalyticsEngine:
         maxs = []
 
         for job in self.jobs:
-            if job.salary_min > 0:
+            # Anything under MIN_ANNUAL_SALARY is not a yearly salary (an hourly
+            # rate or an unrelated dollar figure) and would distort the averages.
+            if job.salary_min >= self.MIN_ANNUAL_SALARY and job.salary_max >= job.salary_min:
                 mins.append(job.salary_min)
-            if job.salary_max > 0:
                 maxs.append(job.salary_max)
 
         return {
-            "average_min_salary": mean(mins) if mins else 0,
-            "average_max_salary": mean(maxs) if maxs else 0,
-            "count": len(self.jobs),
-            "with_salary": len(mins),
+            "average_min_salary": round(mean(mins)) if mins else "n/a",
+            "average_max_salary": round(mean(maxs)) if maxs else "n/a",
+            "jobs_total": len(self.jobs),
+            "jobs_with_salary": len(mins),
         }
     
     def _get_industry_breakdown(self) -> dict:
@@ -70,7 +121,7 @@ class AnalyticsEngine:
                 industry = "Unknown"
             counter.update([industry])
 
-        return dict(counter)
+        return dict(counter.most_common())
     
     def _get_regional_breakdown(self) -> dict:
         counter = Counter()
@@ -79,4 +130,4 @@ class AnalyticsEngine:
             location = job.location.strip() if job.location else "Unknown"
             counter.update([location])
 
-        return dict(counter)
+        return dict(counter.most_common())
