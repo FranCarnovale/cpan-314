@@ -1,5 +1,6 @@
 import argparse
 import sys
+import json
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -21,10 +22,13 @@ def build_csv_manager() -> CSVManager:
 def scrape(csv_manager: CSVManager) -> None:
     """
     Reads companies.csv, scrapes career pages and appends new jobs to jobs.csv.
+    Also saves the active job URLs found during this run.
     """
     companies = csv_manager.read_companies()
     scraper = JobScraper()
     parser = JobParser()
+
+    active_jobs = {}
 
     print(f"Loaded {len(companies)} companies.")
 
@@ -41,6 +45,8 @@ def scrape(csv_manager: CSVManager) -> None:
 
         job_links = scraper.extract_job_links(careers_url)
         print(f"  Found {len(job_links)} job link(s).")
+
+        valid_job_urls = []
 
         saved = 0
         for job_url in job_links:
@@ -63,6 +69,8 @@ def scrape(csv_manager: CSVManager) -> None:
             ):
                 print(f"  Skipped (not a job posting): {scraped.get('title') or job_url}")
                 continue
+            
+            valid_job_urls.append(job_url)
 
             job = parser.parse(scraped, company)
 
@@ -72,9 +80,15 @@ def scrape(csv_manager: CSVManager) -> None:
                 saved += 1
             except ValueError as error:
                 print(f"  Skipped: {error}")
+        active_jobs[company.name] = valid_job_urls
 
         print(f"  {saved}/{len(job_links)} jobs saved for {company.name}.")
 
+    reports_dir = PROJECT_ROOT / "reports"
+    reports_dir.mkdir(exist_ok=True)
+    active_jobs_path = reports_dir / "active_jobs.json"
+    active_jobs_path.write_text(json.dumps(active_jobs, indent=4), encoding="utf-8")
+    print(f"\nActive jobs snapshot saved to {active_jobs_path}.")
     print("\nScraping complete.")
 
 
