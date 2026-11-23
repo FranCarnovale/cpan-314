@@ -88,6 +88,125 @@ Pages that are not a single job posting (careers landing pages, benefits pages a
 
 When scraping finishes, the report is written to `reports/job_market_report.md`, `reports/job_market_report.html` and `reports/visualizations/`.
 
+`active_jobs.json` stores the job posting URLs that were confirmed active during the latest scrape. The scheduler uses this file to detect postings that have disappeared.
+
+### Run the scheduler
+
+The scheduler automatically runs the scraping pipeline and processes the results.
+
+Run it from the project root
+
+```bash
+python -m scheduling.scheduler
+```
+
+The scheduler stays running and waits for its configured trigger.
+
+In production, the scraping cycle is scheduled for:
+
+```
+Monday at 8:00 AM
+Timezone: America/Toronto
+```
+
+The production trigger is:
+
+```python
+trigger=CronTrigger(
+    day_of_week="mon",
+    hour=8,
+    minute=0,
+    timezone="America/Toronto"
+)
+```
+
+APScheduler may print a message stating that another execution was skipped because the maximum number of running instances was reached. This is expected because the scheduler uses:
+
+```python
+max_instances=1
+```
+
+which prevents two scraping cycles from running at the same time.
+
+## What the scheduler does
+
+Each scheduled cycle performs the following steps:
+
+```
+1. Reads jobs.csv before scraping
+2. Runs jobScraper.run_job_scraper
+3. Reads jobs.csv again
+4. Loads reports/active_jobs.json
+5. Detects newly added jobs
+6. Tracks jobs missing from current career pages
+7. Confirms removals after two consecutive missing runs
+8. Verifies the analytics report
+9. Generates reports/weekly_summary.txt
+```
+
+New jobs are detected by comparing the job IDs in jobs.csv before and after the scrape.
+
+## Missing and removed jobs
+
+The scheduler does not immediately mark a job as removed when it disappears.
+
+Instead, each historical job is compared against the current URLs stored in `active_jobs.json`.
+
+The scheduler stores this state in:
+
+`reports/job_status.json`
+
+For example:
+
+```json
+{
+    "example_job_id": {
+        "missing_runs": 1,
+        "removed": false
+    }
+}
+```
+
+The removal process is:
+
+```
+Job exists this week
+→ missing_runs = 0
+
+Job missing once
+→ missing_runs = 1
+
+Job missing again on the next scheduled run
+→ missing_runs = 2
+→ job confirmed removed
+```
+
+If the job appears again before reaching two consecutive missing runs, its counter is reset to 0.
+
+Companies that were not successfully scraped are skipped during missing-job checks so that a scraper failure does not automatically mark all of their jobs as removed.
+
+## Weekly summary
+
+After each successful scheduler cycle, a summary is written to:
+
+`reports/weekly_summary.txt`
+
+The summary contains:
+
+- number of new postings
+
+- company and title of each new posting
+
+- direct job links
+
+- number of confirmed removed postings
+
+- company and title of each removed posting
+
+- direct job links
+
+- path to the full HTML analytics report
+
 ### Rebuild the report without scraping
 
 ```bash

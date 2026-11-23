@@ -24,8 +24,8 @@ class Scheduler:
         self.scheduler.add_job(
             self.run_cycle,
             trigger=CronTrigger(day_of_week="mon", hour=8, minute=0, timezone="America/Toronto"),
-            # trigger="interval",       # Just for testing purposes
-            # minutes=1,                # Just for testing purposes
+            #trigger="interval",       # Just for testing purposes
+            #minutes=1,                # Just for testing purposes
             id="weekly_scraping_cycle",
             replace_existing=True,
             max_instances=1,
@@ -105,11 +105,19 @@ class Scheduler:
     
     def trigger_scraping(self):
         self.logger.log_info("Starting job scraper.")
+        
+        if self.active_jobs_file.exists():
+            self.active_jobs_file.unlink()  # Remove the file to ensure fresh data is generated
+        
         result = subprocess.run([sys.executable, "-m", "jobScraper.run_job_scraper"])
         
         if result.returncode != 0:
             self.logger.log_error("Scraping failed.")
             raise RuntimeError("Job scraper failed.")
+        
+        if not self.active_jobs_file.exists():
+            raise RuntimeError("Active jobs file not found after scraping.")
+        
         self.logger.log_info("Job scraper completed.")
 
     def track_missing_jobs(self, jobs, active_jobs):
