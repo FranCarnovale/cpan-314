@@ -33,6 +33,8 @@ class CSVManager:
             "employment_type",
             "post_date",
             "scraped_date",
+            "needs_review",
+            "review_reason",
         ]
         self.jobs_file_path = Path(jobs_file)
         self.companies_file_path = Path(companies_file)
@@ -40,6 +42,7 @@ class CSVManager:
 
         self._ensure_file_exists(self.companies_file_path, self.COMPANIES_HEADERS)
         self._ensure_file_exists(self.jobs_file_path, self.JOBS_HEADERS)
+        self._upgrade_headers(self.jobs_file_path, self.JOBS_HEADERS)
 
         self._job_ids = self._get_existing_job_ids() # cache existing job IDs for better performance
 
@@ -48,7 +51,18 @@ class CSVManager:
             with file_path.open("w", newline="", encoding="utf-8") as f:
                 writer = csv.DictWriter(f, fieldnames=headers)
                 writer.writeheader()
-    
+
+    def _upgrade_headers(self, file_path: Path, headers: list[str]):
+        # A file written before new columns were added is rewritten once with
+        # the full header, so appended rows line up with their columns.
+        with file_path.open("r", newline="", encoding="utf-8") as f:
+            existing = next(csv.reader(f), [])
+        if existing != headers and set(existing) <= set(headers):
+            self._write_csv(file_path, headers, self._read_csv(file_path))
+
+    def has_job(self, job_id: str) -> bool:
+        return job_id in self._job_ids
+
     def _get_existing_job_ids(self) -> set[str]:
         return {row["job_id"] for row in self._read_csv(self.jobs_file_path) if row.get("job_id")}
 

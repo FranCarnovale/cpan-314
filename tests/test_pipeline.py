@@ -276,10 +276,10 @@ class AnalyticsAndReportTests(unittest.TestCase):
 
     def test_freshness(self):
         freshness = self.report.posting_freshness
-        self.assertEqual(freshness["jobs_with_posting_date"], 1)
-        self.assertEqual(freshness["jobs_without_posting_date"], 2)
-        self.assertEqual(freshness["average_days_since_posted"], 10)
-        self.assertEqual(freshness["first_seen_in_last_30_days"], 2)
+        self.assertEqual(freshness["Jobs with an employer posted date"], 1)
+        self.assertEqual(freshness["Jobs without an employer posted date"], 2)
+        self.assertEqual(freshness["Average days since employer posted"], 10)
+        self.assertEqual(freshness["First seen (by our scraper) in last 30 days"], 2)
 
     def test_review_flags(self):
         self.assertIn("Acme Drones", self.report.review_flags)  # other_co shares the display name
@@ -311,6 +311,222 @@ class AnalyticsAndReportTests(unittest.TestCase):
     def test_html_escapes_text(self):
         self.report.top_skills = {"<script>x</script>": 1}
         self.assertNotIn("<script>x", self.report.to_html())
+
+
+class ReviewFlagTests(unittest.TestCase):
+    def test_unnamed_certifications_are_marked_unspecified(self):
+        self.assertEqual(canonicalize_certifications("Must hold a valid drone pilot licence"),
+                         ["Drone pilot licence (unspecified)"])
+        self.assertEqual(canonicalize_certifications("Transport Canada certification is an asset"),
+                         ["Transport Canada RPAS (unspecified)"])
+        # A named licence wins over the generic wording.
+        self.assertEqual(canonicalize_certifications("Drone pilot licence (FAA Part 107) required"),
+                         ["FAA Part 107"])
+
+    def test_parser_flags_jobs_with_unspecified_certifications(self):
+        parser = JobParser()
+        flagged = parser.parse({"job_url": "https://acme.example/jobs/9", "title": "Pilot",
+                                "job_text": "A drone pilot certificate is required."}, make_company())
+        self.assertTrue(flagged.needs_review)
+        self.assertIn("Drone pilot licence (unspecified)", flagged.review_reason)
+
+        clean = parser.parse({"job_url": "https://acme.example/jobs/10", "title": "Pilot",
+                              "job_text": "Transport Canada Advanced RPAS certificate required."}, make_company())
+        self.assertFalse(clean.needs_review)
+        self.assertEqual(clean.review_reason, "")
+
+    def test_review_columns_round_trip_and_old_jobs_file_is_upgraded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            jobs_path = Path(folder) / "jobs.csv"
+            old_headers = list(make_job().to_csv_row())[:-2]  # file from before the review columns
+            with jobs_path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=old_headers)
+                writer.writeheader()
+                writer.writerow({k: v for k, v in make_job(job_id="old").to_csv_row().items() if k in old_headers})
+
+            manager = CSVManager(str(Path(folder) / "companies.csv"), str(jobs_path))
+            flagged = make_job(job_id="new")
+            flagged.set_review(["certification not named exactly", "certification not named exactly"])
+            manager.append_job(flagged)
+
+            jobs = {job.job_id: job for job in manager.read_jobs()}
+            self.assertFalse(jobs["old"].needs_review)
+            self.assertTrue(jobs["new"].needs_review)
+            self.assertEqual(jobs["new"].review_reason, "certification not named exactly")
+            self.assertTrue(manager.has_job("new"))
+
+    def test_report_lists_flagged_jobs_and_labels_first_seen(self):
+        job = make_job()
+        job.set_review(["certification not named exactly: FAA (unspecified)"])
+        report = AnalyticsEngine([job], {"acme": make_company()}).generate_report()
+        self.assertEqual(len(report.job_review_flags), 1)
+        markdown = report.to_markdown()
+        self.assertIn("## Jobs Flagged for Review", markdown)
+        self.assertIn("not the date the employer posted it", markdown)
+        review_list = report.review_list_markdown()
+        self.assertIn("[Pilot](https://acme.example/jobs/1)", review_list)
+        self.assertIn("## Companies (0)", review_list)
+
+
+class JobBoardTests(unittest.TestCase):
+    class FakeResponse:
+        def __init__(self, url, payload=None, text=""):
+            self.url, self._payload, self.text, self.status_code = url, payload, text, 200
+
+        def json(self):
+            return self._payload
+
+    def setUp(self):
+        self.scraper = JobScraper(min_delay=0, max_delay=0)
+        self.scraper.logger.setLevel("ERROR")
+        self.requested = []
+
+    def serve(self, pages: dict):
+        def fake_request(url):
+            self.requested.append(url)
+            for prefix, (payload, text) in pages.items():
+                if url.startswith(prefix):
+                    return self.FakeResponse(url, payload, text)
+            raise AssertionError(f"unexpected request {url}")
+        self.scraper._request_page = fake_request
+
+    def test_rippling_board(self):
+        self.serve({
+            "https://example.ca/careers": (None, '<script src="https://static-assets.ripplingcdn.com/ats/embeds/'
+                                                 'job-board.v1.js" data-job-board-id="acme-inc"></script>'),
+            "https://api.rippling.com/platform/api/ats/v1/board/acme-inc/jobs": ([
+                {"name": "Pilot", "url": "https://ats.rippling.com/acme-inc/jobs/1",
+                 "workLocation": {"label": "Toronto, Canada"}},
+                {"name": "Pilot", "url": "https://ats.rippling.com/acme-inc/jobs/1",
+                 "workLocation": {"label": "Ottawa, Canada"}},
+            ], ""),
+            "https://ats.rippling.com/acme-inc/jobs/1": (None, "<html><body><main>Fly drones.</main></body></html>"),
+        })
+        self.assertEqual(self.scraper.extract_job_links("https://example.ca/careers"),
+                         ["https://ats.rippling.com/acme-inc/jobs/1"])
+        scraped = self.scraper.extract_job_text("https://ats.rippling.com/acme-inc/jobs/1")
+        self.assertEqual(scraped["title"], "Pilot")
+        self.assertEqual(scraped["location"], "Toronto, Canada / Ottawa, Canada")
+        self.assertTrue(scraped["has_job_schema"])
+
+    def test_bamboohr_board(self):
+        self.serve({
+            "https://example.ca/careers": (None, '<a href="https://acme.bamboohr.com/careers">Jobs</a>'),
+            "https://acme.bamboohr.com/careers/list": ({"result": [{"id": "7"}, {"id": "7"}]}, ""),
+            "https://acme.bamboohr.com/careers/7/detail": ({"result": {"jobOpening": {
+                "jobOpeningName": "RPAS Pilot", "employmentStatusLabel": "Full-Time",
+                "location": {"city": "Vaughan", "state": "Ontario", "addressCountry": "Canada"},
+                "description": "<p>Transport Canada <b>Advanced RPAS</b> certificate required.</p>",
+                "datePosted": "2026-01-05"}}}, ""),
+        })
+        self.assertEqual(self.scraper.extract_job_links("https://example.ca/careers"),
+                         ["https://acme.bamboohr.com/careers/7"])
+        scraped = self.scraper.extract_job_text("https://acme.bamboohr.com/careers/7")
+        self.assertEqual((scraped["title"], scraped["location"], scraped["post_date"]),
+                         ("RPAS Pilot", "Vaughan, Ontario, Canada", "2026-01-05"))
+        self.assertIn("Advanced RPAS", scraped["job_text"])
+        job = JobParser().parse(scraped, make_company())
+        self.assertEqual((job.certifications_required, job.employment_type),
+                         ("Transport Canada Advanced RPAS", "Full-time"))
+
+    def test_successfactors_is_searched_by_keyword(self):
+        self.serve({
+            "https://www.utility.example/careers": (None, '<a href="https://jobs.utility.example/go/Tech-Jobs/827000/">'
+                                                          'Technical</a>'),
+            "https://jobs.utility.example/search/?q=drone": (None, '<a href="/job/Toronto-Drone-Pilot/1/">x</a>'),
+            "https://jobs.utility.example/search/?q=RPAS": (None, '<a href="/job/Toronto-Drone-Pilot/1/">x</a>'),
+        })
+        links = self.scraper.extract_job_links("https://www.utility.example/careers", keywords=["drone", "RPAS"])
+        self.assertEqual(links, ["https://jobs.utility.example/job/Toronto-Drone-Pilot/1/"])
+
+    def test_drone_filter_for_utilities(self):
+        from jobScraper.job_parser import is_drone_related
+        self.assertTrue(is_drone_related("Senior RPAS Operator"))
+        self.assertTrue(is_drone_related("Line Technician", "operate UAVs for line inspection"))
+        self.assertFalse(is_drone_related("Security Analyst", "protect the grid from dronesque threats"))
+
+
+class ClaudeClientTests(unittest.TestCase):
+    class FakeMessages:
+        def __init__(self, answer, stop_reason="end_turn"):
+            self.answer, self.stop_reason, self.calls = answer, stop_reason, []
+
+        def create(self, **kwargs):
+            from types import SimpleNamespace
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                stop_reason=self.stop_reason,
+                content=[SimpleNamespace(type="thinking", thinking=""), SimpleNamespace(type="text", text=self.answer)],
+                usage=SimpleNamespace(input_tokens=2000, output_tokens=500),
+            )
+
+    def make_client(self, folder, answer, budget=50.0, stop_reason="end_turn"):
+        from types import SimpleNamespace
+        from clients.claude_api_client import ClaudeAPIClient
+        messages = self.FakeMessages(answer, stop_reason)
+        fake = SimpleNamespace(beta=SimpleNamespace(messages=messages))
+        client = ClaudeAPIClient(monthly_budget=budget, usage_file=str(Path(folder) / "usage.json"), client=fake)
+        return client, messages
+
+    def answer(self, **overrides):
+        import json
+        data = {"certifications": ["FAA certification (unspecified)"], "skills": ["Python", "LiDAR"],
+                "experience_level": "Senior", "salary_min": 0, "salary_max": 0, "is_drone_related": True,
+                "uncertain": False, "uncertain_reason": ""}
+        data.update(overrides)
+        return json.dumps(data)
+
+    def test_extract_tracks_cost_and_never_keeps_a_guessed_salary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            client, messages = self.make_client(folder, self.answer(salary_min=45, salary_max=45))
+            data = client.extract_job_data("text", title="Pilot", company_name="Acme")
+            self.assertEqual((data["salary_min"], data["salary_max"]), (0.0, 0.0))
+            request = messages.calls[0]
+            self.assertEqual(request["model"], "claude-opus-5-5")
+            self.assertEqual(request["output_config"]["format"]["type"], "json_schema")
+            cost = client.get_cost_report()
+            self.assertEqual(cost["month_calls"], 1)
+            self.assertAlmostEqual(cost["month_cost_usd"], 0.018)  # 2000 * $4/M + 500 * $20/M
+
+    def test_budget_cap_stops_calls(self):
+        from clients.claude_api_client import BudgetExceededError
+        with tempfile.TemporaryDirectory() as folder:
+            client, messages = self.make_client(folder, self.answer(), budget=0.10)
+            with self.assertRaises(BudgetExceededError):
+                client.extract_job_data("text")
+            self.assertEqual(messages.calls, [])
+
+    def test_refusal_and_cut_off_answers_are_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for stop_reason in ("refusal", "max_tokens"):
+                client, _ = self.make_client(folder, self.answer(), stop_reason=stop_reason)
+                with self.assertRaises(ValueError):
+                    client.extract_job_data("text")
+
+    def test_company_marked_other_always_needs_review(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            client, _ = self.make_client(folder, json.dumps({"drone_segment": "Other", "is_drone_industry": False,
+                                                             "needs_review": False, "reason": "subsea"}))
+            self.assertTrue(client.validate_company({"name": "Kraken Robotics"})["needs_review"])
+
+    def test_merge_follows_claude_certifications_and_flags_differences(self):
+        import json
+        from jobScraper.run_job_scraper import merge_claude_result
+        job = make_job(certifications_required="FAA Part 107", skills_required="Python", experience_level="",
+                       salary_min=0.0, salary_max=0.0)
+        merge_claude_result(job, json.loads(self.answer(certifications=["Part 107 remote pilot certificate"],
+                                                        salary_min=90000, salary_max=120000)))
+        self.assertEqual(job.certifications_required, "FAA Part 107")
+        self.assertEqual(job.skills_required, "Python, LiDAR")
+        self.assertEqual((job.experience_level, job.salary_min), ("Senior", 90000))
+        self.assertFalse(job.needs_review)
+
+        merge_claude_result(job, json.loads(self.answer(uncertain=True, uncertain_reason="licence type unclear")))
+        self.assertEqual(job.certifications_required, "FAA certification (unspecified)")
+        self.assertTrue(job.needs_review)
+        self.assertIn("certifications differ", job.review_reason)
+        self.assertIn("licence type unclear", job.review_reason)
 
 
 if __name__ == "__main__":

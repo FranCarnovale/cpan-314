@@ -23,6 +23,7 @@ class AnalyticsEngine:
             segment_breakdown=self._get_segment_breakdown(),
             posting_freshness=self._get_posting_freshness(),
             review_flags=self._get_review_flags(),
+            job_review_flags=self._get_job_review_flags(),
         )
 
     # Helpers
@@ -49,18 +50,28 @@ class AnalyticsEngine:
 
     def _get_posting_freshness(self) -> dict:
         # How fresh the jobs are. Many career pages do not publish a posting
-        # date, so the date we first saw the job is reported alongside it.
+        # date, so the date our scraper first saw the job is reported too. The
+        # two are kept apart and labelled so "first seen" is never read as the
+        # employer's posting date.
         posted_ages = [age for job in self.jobs if (age := self._days_since(job.post_date)) is not None]
         seen_ages = [age for job in self.jobs if (age := self._days_since(job.scraped_date)) is not None]
 
         return {
-            "jobs_with_posting_date": len(posted_ages),
-            "jobs_without_posting_date": len(self.jobs) - len(posted_ages),
-            "average_days_since_posted": round(mean(posted_ages), 1) if posted_ages else "n/a",
-            "posted_in_last_30_days": sum(1 for age in posted_ages if age <= 30),
-            "average_days_since_first_seen": round(mean(seen_ages), 1) if seen_ages else "n/a",
-            "first_seen_in_last_30_days": sum(1 for age in seen_ages if age <= 30),
+            "Jobs with an employer posted date": len(posted_ages),
+            "Jobs without an employer posted date": len(self.jobs) - len(posted_ages),
+            "Average days since employer posted": round(mean(posted_ages), 1) if posted_ages else "n/a",
+            "Employer posted in last 30 days": sum(1 for age in posted_ages if age <= 30),
+            "Average days since first seen (by our scraper)": round(mean(seen_ages), 1) if seen_ages else "n/a",
+            "First seen (by our scraper) in last 30 days": sum(1 for age in seen_ages if age <= 30),
         }
+
+    def _get_job_review_flags(self) -> list[dict]:
+        # Jobs a person should check, for example a certification that is asked
+        # for but not named exactly.
+        return [
+            {"company": job.company_name, "title": job.title, "url": job.job_url, "reason": job.review_reason}
+            for job in self.jobs if job.needs_review
+        ]
 
     def _get_review_flags(self) -> dict:
         # Companies a person should check: unclear segment, or not in companies.csv at all.

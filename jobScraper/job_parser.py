@@ -79,10 +79,22 @@ class JobParser:
          "Transport Canada Advanced RPAS", "transport_canada"),
         (r"Basic(?: Operations)?\W+RPAS|RPAS\b[^.]{0,40}\bBasic Operations|Transport Canada Basic RPAS",
          "Transport Canada Basic RPAS", "transport_canada"),
-        (r"Transport Canada|\bTCCA\b|\bRPAS\b[^.]{0,25}\b(?:certificat|licen[cs])|\b(?:certificat\w*|licen[cs]\w*)[^.]{0,25}\bRPAS\b",
-         "Transport Canada RPAS", "transport_canada"),
+        # Aircraft Maintenance Engineer licence: a named Transport Canada licence
+        # for crewed aircraft, not a drone certificate.
+        (r"\bAME\b[^.]{0,15}\blicen[cs]\w*|Transport Canada\W+(?:M1|M2|E|S|M)?\W*AME\b",
+         "Transport Canada AME Licence", "ame"),
+        # "Transport Canada" alone (for example "Transport Canada regulations")
+        # is not a certification; it needs certificate or licence wording nearby.
+        (r"(?:Transport Canada|\bTCCA\b|\bRPAS\b)[^.]{0,30}\b(?:certificat|licen[cs])|"
+         r"\b(?:certificat\w*|licen[cs]\w*)[^.]{0,25}\b(?:RPAS|Transport Canada)\b",
+         "Transport Canada RPAS (unspecified)", "transport_canada"),
         (r"Part\s*107|Remote Pilot Certificate|Remote Pilot Licen[cs]e", "FAA Part 107", "faa"),
         (r"\bFAA\b", "FAA (unspecified)", "faa"),
+        # A drone licence asked for without saying which one. Only used when no
+        # Transport Canada or FAA rule matched, so a named licence always wins.
+        (r"\b(?:drone|UAV|UAS|sUAS)\s+(?:pilot\s+)?(?:licen[cs]\w*|certificat\w*)|"
+         r"\bpilot\s+(?:licen[cs]\w*|certificat\w*)[^.]{0,30}\b(?:drone|UAV|UAS)s?\b",
+         "Drone pilot licence (unspecified)", "drone_licence"),
         (r"P\.\s?Eng\b\.?|Professional Engineer\b", "P.Eng.", "peng"),
         (r"\bPMP\b", "PMP", "pmp"),
         (r"AWS Certified", "AWS Certified", "aws"),
@@ -135,7 +147,7 @@ class JobParser:
 
         salary_min, salary_max = self._extract_salary(text)
 
-        return Job(
+        job = Job(
             job_id=self._generate_job_id(company.company_id, job_url),
             company_id=company.company_id,
             company_name=company.name,
@@ -148,10 +160,12 @@ class JobParser:
             salary_min=salary_min,
             salary_max=salary_max,
             location=scraped.get("location") or self._extract_location(text),
-            employment_type=self._extract_employment_type(text),
+            employment_type=scraped.get("employment_type") or self._extract_employment_type(text),
             post_date=scraped.get("post_date", ""),
             scraped_date=date.today().isoformat(),
         )
+        job.set_review(review_reasons(job))
+        return job
 
     def _generate_job_id(self, company_id: str, job_url: str) -> str:
         hash_val = hashlib.md5(job_url.encode()).hexdigest()[:8]
@@ -253,6 +267,8 @@ def canonicalize_certifications(text: str) -> List[str]:
     for pattern, label, group in JobParser.CERT_RULES:
         if group in used_groups:
             continue
+        if group == "drone_licence" and used_groups & {"transport_canada", "faa"}:
+            continue
         match = re.search(pattern, text or "", re.IGNORECASE)
         if not match:
             continue
@@ -262,3 +278,30 @@ def canonicalize_certifications(text: str) -> List[str]:
         if label not in found:
             found.append(label)
     return found
+
+
+UNSPECIFIED_MARK = "(unspecified)"
+
+# Words that show a posting is about drones. Used to keep only drone roles from
+# large employers (utilities) whose job boards are mostly unrelated work.
+DRONE_KEYWORDS = re.compile(
+    r"\b(?:drones?|RPAS|UAVs?|UAS|sUAS|unmanned aerial|uncrewed aerial|remotely piloted)\b",
+    re.IGNORECASE,
+)
+
+
+def is_drone_related(*texts: str) -> bool:
+    return any(DRONE_KEYWORDS.search(text or "") for text in texts)
+
+
+def review_reasons(job: Job) -> List[str]:
+    """
+    Reasons a person should check this job before it is trusted. A
+    certification that is asked for but not named exactly is flagged rather
+    than guessed or dropped.
+    """
+    reasons = []
+    unclear = [cert for cert in job.extract_certifications() if UNSPECIFIED_MARK in cert]
+    if unclear:
+        reasons.append("certification not named exactly: " + ", ".join(unclear))
+    return reasons

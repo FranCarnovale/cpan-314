@@ -6,9 +6,92 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(PROJECT_ROOT))
 
 from jobScraper.job_scraper import JobScraper, looks_like_job_posting
-from jobScraper.job_parser import JobParser
+from jobScraper.job_parser import JobParser, canonicalize_certifications, is_drone_related, review_reasons
 from analytics.analytics_engine import AnalyticsEngine
+from clients.claude_api_client import ClaudeAPIClient, BudgetExceededError
 from managers.csv_manager import CSVManager
+from models import Job
+
+# Large employers with a drone program (utilities) post mostly unrelated jobs.
+# Only their postings that mention drones are kept.
+DRONE_SEARCH_TERMS = ["drone", "RPAS", "UAV"]
+
+
+def is_drone_program_employer(company) -> bool:
+    return (company.industry_highlevel or "").strip().lower() == "utility"
+
+
+class ClaudeCheck:
+    """
+    Runs the Claude check on a job and merges the answer into it. Turns itself
+    off for the rest of the run if the monthly budget is reached or a call fails
+    in a way that will not fix itself (missing package or key).
+    """
+
+    def __init__(self, client: ClaudeAPIClient | None):
+        self.client = client
+        self.checked = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.client is not None
+
+    def apply(self, job: Job, job_text: str) -> None:
+        if not self.enabled:
+            return
+        try:
+            result = self.client.extract_job_data(job_text, title=job.title, company_name=job.company_name)
+        except BudgetExceededError as error:
+            print(f"  {error}")
+            self.client = None
+            return
+        except (ImportError, ValueError) as error:
+            print(f"  Claude check skipped for {job.title}: {error}")
+            if isinstance(error, ImportError):
+                self.client = None
+            return
+        except Exception as error:  # network or API errors: keep the keyword result
+            print(f"  Claude check failed for {job.title}: {error}")
+            return
+
+        merge_claude_result(job, result)
+        self.checked += 1
+
+
+def merge_claude_result(job: Job, result: dict) -> None:
+    """
+    Combines the keyword result with Claude's. Certifications follow Claude
+    (its names are normalised to the same labels); any disagreement is flagged
+    for review. Skills are combined. Experience and salary are only filled in
+    where the keyword parser left them blank.
+    """
+    keyword_certs = job.extract_certifications()
+    claude_certs = []
+    for name in result.get("certifications", []):
+        labels = canonicalize_certifications(name)
+        label = labels[0] if labels and "(unspecified)" not in name else name.strip()
+        if label and label not in claude_certs:
+            claude_certs.append(label)
+
+    reasons = []
+    if set(claude_certs) != set(keyword_certs):
+        reasons.append("certifications differ between keyword search ({}) and Claude ({})".format(
+            ", ".join(keyword_certs) or "none", ", ".join(claude_certs) or "none"))
+    job.certifications_required = ", ".join(claude_certs)
+
+    skills = job.extract_skills()
+    known = {skill.lower() for skill in skills}
+    skills += [skill for skill in result.get("skills", []) if skill and skill.lower() not in known]
+    job.skills_required = ", ".join(skills)
+
+    job.experience_level = job.experience_level or result.get("experience_level", "")
+    if not job.salary_min and result.get("salary_min"):
+        job.salary_min, job.salary_max = result["salary_min"], result["salary_max"]
+
+    if result.get("uncertain"):
+        reasons.append("Claude: " + (result.get("uncertain_reason") or "unsure about this posting"))
+
+    job.set_review(review_reasons(job) + reasons)
 
 
 def build_csv_manager() -> CSVManager:
@@ -18,13 +101,18 @@ def build_csv_manager() -> CSVManager:
     )
 
 
-def scrape(csv_manager: CSVManager) -> None:
+def scrape(csv_manager: CSVManager, claude: ClaudeCheck | None = None, only: list[str] | None = None) -> None:
     """
     Reads companies.csv, scrapes career pages and appends new jobs to jobs.csv.
+    With Claude turned on, each new posting is also checked by Claude.
+    only: limit the run to these company_ids.
     """
     companies = csv_manager.read_companies()
+    if only:
+        companies = [company for company in companies if company.company_id in only]
     scraper = JobScraper()
     parser = JobParser()
+    claude = claude or ClaudeCheck(None)
 
     print(f"Loaded {len(companies)} companies.")
 
@@ -39,8 +127,9 @@ def scrape(csv_manager: CSVManager) -> None:
 
         print(f"  Careers URL: {careers_url}")
 
-        job_links = scraper.extract_job_links(careers_url)
-        print(f"  Found {len(job_links)} job link(s).")
+        drone_only = is_drone_program_employer(company)
+        job_links = scraper.extract_job_links(careers_url, keywords=DRONE_SEARCH_TERMS if drone_only else None)
+        print(f"  Found {len(job_links)} job link(s)." + (" (drone roles only)" if drone_only else ""))
 
         saved = 0
         for job_url in job_links:
@@ -64,11 +153,22 @@ def scrape(csv_manager: CSVManager) -> None:
                 print(f"  Skipped (not a job posting): {scraped.get('title') or job_url}")
                 continue
 
+            if drone_only and not is_drone_related(scraped.get("title", ""), scraped.get("job_text", "")):
+                print(f"  Skipped (not a drone role): {scraped.get('title') or job_url}")
+                continue
+
             job = parser.parse(scraped, company)
+
+            if csv_manager.has_job(job.job_id):
+                print(f"  Skipped (already saved): {job.title or job_url}")
+                continue
+
+            claude.apply(job, scraped.get("job_text", ""))
 
             try:
                 csv_manager.append_job(job)
-                print(f"  Saved: [{job.experience_level or '?'}] {job.title or job_url}")
+                flag = "  (flagged for review)" if job.needs_review else ""
+                print(f"  Saved: [{job.experience_level or '?'}] {job.title or job_url}{flag}")
                 saved += 1
             except ValueError as error:
                 print(f"  Skipped: {error}")
@@ -78,10 +178,12 @@ def scrape(csv_manager: CSVManager) -> None:
     print("\nScraping complete.")
 
 
-def refresh(csv_manager: CSVManager) -> None:
+def refresh(csv_manager: CSVManager, claude: ClaudeCheck | None = None) -> None:
     """
     Re-fetches every job already in jobs.csv and re-parses it with the current
     parser, so old rows pick up parser fixes, locations and posting dates.
+    With Claude turned on, only jobs that were flagged for review are sent to
+    Claude again; postings rarely change, so the rest are not rechecked.
 
     A row is only updated when its page still shows the same job title. Postings
     that were taken down, moved or replaced are left exactly as they are.
@@ -90,6 +192,7 @@ def refresh(csv_manager: CSVManager) -> None:
     jobs = csv_manager.read_jobs()
     scraper = JobScraper()
     parser = JobParser()
+    claude = claude or ClaudeCheck(None)
 
     updated = unchanged = 0
     for index, job in enumerate(jobs):
@@ -106,6 +209,8 @@ def refresh(csv_manager: CSVManager) -> None:
         fresh.job_id = job.job_id
         fresh.scraped_date = job.scraped_date  # keep the date the job was first seen
         fresh.post_date = fresh.post_date or job.post_date
+        if job.needs_review or fresh.needs_review:
+            claude.apply(fresh, scraped.get("job_text", ""))
         jobs[index] = fresh
         updated += 1
         print(f"  [{index + 1}/{len(jobs)}] refreshed: {job.title}")
@@ -128,9 +233,12 @@ def generate_report(csv_manager: CSVManager) -> None:
     reports_dir.mkdir(exist_ok=True)
     (reports_dir / "job_market_report.md").write_text(report.to_markdown(), encoding="utf-8")
     (reports_dir / "job_market_report.html").write_text(report.to_html(), encoding="utf-8")
+    # A short stand-alone list of everything a person should check, for the weekly email.
+    (reports_dir / "flagged_for_review.md").write_text(report.review_list_markdown(), encoding="utf-8")
     charts = report.export_visualizations(str(reports_dir / "visualizations"))
 
-    print(f"Report saved to {reports_dir} ({len(jobs)} jobs, {len(charts)} charts).")
+    print(f"Report saved to {reports_dir} ({len(jobs)} jobs, {len(charts)} charts, "
+          f"{len(report.review_flags)} companies and {len(report.job_review_flags)} jobs flagged for review).")
 
 
 def main() -> None:
@@ -143,14 +251,25 @@ def main() -> None:
                        help="skip scraping and rebuild the report from the existing CSV files")
     group.add_argument("--refresh", action="store_true",
                        help="re-fetch and re-parse the jobs already in jobs.csv instead of looking for new ones")
+    arg_parser.add_argument("--claude", action="store_true",
+                            help="also check new postings (and flagged ones on --refresh) with the Claude API; "
+                                 "stops at the monthly budget")
+    arg_parser.add_argument("--companies", nargs="+", metavar="COMPANY_ID",
+                            help="only scrape these company_ids from companies.csv")
     args = arg_parser.parse_args()
 
     csv_manager = build_csv_manager()
+    claude = ClaudeCheck(ClaudeAPIClient(usage_file=str(PROJECT_ROOT / "claude_usage.json")) if args.claude else None)
 
     if args.refresh:
-        refresh(csv_manager)
+        refresh(csv_manager, claude)
     elif not args.report_only:
-        scrape(csv_manager)
+        scrape(csv_manager, claude, only=args.companies)
+
+    if claude.checked:
+        report = claude.client.get_cost_report() if claude.client else {}
+        print(f"Claude checked {claude.checked} posting(s). This month: "
+              f"${report.get('month_cost_usd', 0):.2f} of ${report.get('monthly_budget_usd', 0):.2f} used.")
 
     generate_report(csv_manager)
 

@@ -10,7 +10,7 @@ Reads a list of companies, finds their careers page, pulls job posting links, ex
 companies.csv -> find careers URL -> extract job links -> parse fields -> jobs.csv -> reports/
 ```
 
-After scraping, the pipeline builds a job market report (top skills, top certifications, drone segment, region, posting freshness, companies flagged for review) under `reports/`.
+After scraping, the pipeline builds a job market report (top skills, top certifications, drone segment, region, posting freshness, companies and jobs flagged for review) under `reports/`.
 
 ---
 
@@ -22,11 +22,12 @@ Install with pip from the project root:
 pip install -r requirements.txt
 ```
 
-The project uses three libraries:
+The project uses four libraries:
 
 - `requests` - HTTP requests for fetching pages
 - `beautifulsoup4` - HTML parsing to extract links and text
 - `matplotlib` - charts for the report
+- `anthropic` - the Claude API, only needed when running with `--claude`
 
 Python 3.10 or higher is required (uses union type hints and `match` statements).
 
@@ -50,6 +51,8 @@ cpan-314/
 │   └── runImport.py         # Writes seed companies to companies.csv
 ├── analytics/
 │   └── analytics_engine.py  # Turns jobs + companies into a Report
+├── clients/
+│   └── claude_api_client.py # Claude API checks, with a monthly budget
 ├── tests/
 │   └── test_pipeline.py     # Unit tests (no network needed)
 ├── companies.csv            # Input: list of companies to scrape
@@ -84,9 +87,37 @@ Company: Drone Delivery Canada | https://dronedeliverycanada.com
   1/4 jobs saved for Drone Delivery Canada.
 ```
 
+Some companies list their jobs on a hosted job board instead of their own site. The scraper recognises these from the careers page and reads the board's public job feed:
+
+- **Rippling** (for example Draganfly, Kraken Robotics)
+- **BambooHR** (for example Volatus Aerospace)
+- **SAP SuccessFactors** (large employers such as Hydro One and Hydro-Québec)
+
+Utilities (companies with `industry_highlevel` set to `Utility`) post mostly unrelated jobs, so their job boards are searched for "drone", "RPAS" and "UAV", and only postings that mention drones are kept.
+
 Pages that are not a single job posting (careers landing pages, benefits pages and so on) are skipped. A page counts as a posting when it publishes schema.org `JobPosting` data or its URL has the shape of one posting (for example `/jobs/<id>`).
 
-When scraping finishes, the report is written to `reports/job_market_report.md`, `reports/job_market_report.html` and `reports/visualizations/`.
+When scraping finishes, the report is written to `reports/job_market_report.md`, `reports/job_market_report.html` and `reports/visualizations/`. A short list of everything that needs a person to check it is also written to `reports/flagged_for_review.md`, ready to go into the weekly summary email.
+
+### Scrape only some companies
+
+```bash
+python -m jobScraper.run_job_scraper --companies draganfly volatus_aerospace
+```
+
+### Check postings with Claude
+
+```bash
+python -m jobScraper.run_job_scraper --claude
+```
+
+With `--claude`, every new posting is also sent to Claude, which checks the certifications, skills, experience level and salary that the keyword search found. On `--refresh`, only jobs already flagged for review are sent again. The rules it follows:
+
+- Certifications must be right. When a posting asks for one without naming it exactly, it is kept as "(unspecified)" and the job is flagged for review.
+- Salary is only filled in when the posting states it. It is never estimated.
+- When Claude and the keyword search disagree on certifications, or Claude is unsure, the job is flagged for review.
+
+Claude needs an API key in `ANTHROPIC_API_KEY` (or a profile from `ant auth login`). Spending is tracked per month in `claude_usage.json` and stops at a $50 budget; change `MONTHLY_BUDGET_USD` in `clients/claude_api_client.py` to adjust it. Without `--claude`, nothing is sent to the API.
 
 ### Rebuild the report without scraping
 
@@ -165,7 +196,7 @@ Required fields for a valid company: `company_id`, `name`, `website`.
 
 `drone_segment` is one of `Commercial`, `Defense`, `Dual use` or `Other`. `needs_review` marks companies whose place in the drone industry is unclear; they are listed in the report under "Companies Flagged for Review".
 
-`validate_url()` and `get_careers_page()` are stubs and not currently implemented. Career page discovery is handled by `JobScraper.find_careers_url()` in `job_scraper.py`.
+Career page discovery is handled by `JobScraper.find_careers_url()` in `job_scraper.py`.
 
 ---
 
@@ -178,13 +209,17 @@ Required fields for a valid job: `company_name`, `company_website`, `job_url`.
 
 `extract_skills()` and `extract_certifications()` return the comma-separated strings as Python lists. `validate_data()` checks that the three required fields are non-empty before a record is written.
 
+`needs_review` and `review_reason` mark jobs a person should check, for example a certification that is asked for but not named exactly ("FAA (unspecified)", "Drone pilot licence (unspecified)"). They are listed in the report under "Jobs Flagged for Review" and in `reports/flagged_for_review.md`.
+
+`post_date` is the date the employer posted the job, when the posting page states it. `scraped_date` is the date our scraper first found the job; the report labels it "first seen" so it is not mistaken for the posted date.
+
 ---
 
 ### CSVManager (`managers/csv_manager.py`)
 
 Handles all reads and writes for `companies.csv` and `jobs.csv`.
 
-On initialization it creates either file with the correct headers if it does not already exist, and caches all existing `job_id` values in memory so duplicate checks are fast.
+On initialization it creates either file with the correct headers if it does not already exist, adds any new columns to an older `jobs.csv`, and caches all existing `job_id` values in memory so duplicate checks are fast.
 
 Key methods:
 

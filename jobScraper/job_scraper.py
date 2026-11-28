@@ -49,6 +49,15 @@ JOB_URL_HINT = re.compile(
     re.IGNORECASE,
 )
 
+# Hosted job boards that load their listings with JavaScript, so the careers
+# page itself has no job links. Each has a public feed that lists the jobs.
+RIPPLING_BOARD = re.compile(r"ats\.rippling\.com/([\w-]+)/jobs|data-job-board-id=[\"']([\w-]+)[\"']", re.IGNORECASE)
+BAMBOOHR_BOARD = re.compile(r"https?://([\w-]+)\.bamboohr\.com", re.IGNORECASE)
+BAMBOOHR_JOB = re.compile(r"https?://([\w-]+)\.bamboohr\.com/careers/(\d+)", re.IGNORECASE)
+# SAP SuccessFactors career sites (used by large employers such as utilities)
+# link to category pages shaped like /go/<Category>/<number>/.
+SUCCESSFACTORS_LINK = re.compile(r"(https?://[\w.-]+)/go/[^/\"'\s]+/\d+/?", re.IGNORECASE)
+
 # Titles of careers landing pages, which are not postings.
 LANDING_TITLE = re.compile(r"^\W*(?:careers?\b|jobs\b|join (?:our|the) team|work with us|open (?:roles|positions))", re.IGNORECASE)
 
@@ -122,6 +131,10 @@ class JobScraper:
         self.max_delay = max_delay
         self.timeout = timeout
         self.logger = logger or self._build_default_logger()
+        # Details a job board feed gives for a posting (title, location),
+        # used when the posting page itself does not state them.
+        self._board_details: Dict[str, Dict[str, str]] = {}
+        self._robots_cache: Dict[str, RobotFileParser] = {}
 
     def _build_default_logger(self) -> logging.Logger:
         """
@@ -160,11 +173,22 @@ class JobScraper:
         Checks whether the current user agent is allowed to fetch the URL.
         """
         robots_url = self._get_robots_url(url)
-        parser = RobotFileParser()
 
         try:
-            parser.set_url(robots_url)
-            parser.read()
+            parser = self._robots_cache.get(robots_url)
+            if parser is None:
+                # Fetched with the scraper's own session: some sites refuse
+                # Python's default user agent, which made robots.txt look like
+                # it blocked everything.
+                parser = RobotFileParser(robots_url)
+                response = self.session.get(robots_url, timeout=self.timeout)
+                if response.status_code in (401, 403):
+                    parser.disallow_all = True
+                elif response.status_code >= 400:
+                    parser.allow_all = True
+                else:
+                    parser.parse(response.text.splitlines())
+                self._robots_cache[robots_url] = parser
             allowed = parser.can_fetch(self.user_agent, url)
             self.logger.info("robots.txt check for %s -> %s", url, allowed)
             return allowed
@@ -231,14 +255,22 @@ class JobScraper:
             self.logger.error("Failed careers page check for %s: %s", careers_url, error)
             return False
 
-    def extract_job_links(self, careers_url: str) -> List[str]:
+    def extract_job_links(self, careers_url: str, keywords: Optional[List[str]] = None) -> List[str]:
         """
         Extracts job posting URLs from a careers page.
+
+        keywords: when given, large job boards that support searching
+        (SuccessFactors) are searched for these words instead of listed in full.
         """
         try:
             response = self._request_page(careers_url)
             html = response.text
             soup = BeautifulSoup(html, "html.parser")
+
+            board_links = self._extract_job_board_links(html, response.url, keywords)
+            if board_links is not None:
+                return board_links
+
             platform = self.detect_platform(careers_url, html)
 
             self.logger.info("Detected platform for %s: %s", careers_url, platform)
@@ -258,11 +290,102 @@ class JobScraper:
             self.logger.error("Failed to extract job links from %s: %s", careers_url, error)
             return []
 
+    def _extract_job_board_links(self, html: str, page_url: str, keywords: Optional[List[str]] = None) -> Optional[List[str]]:
+        """
+        Returns job links from a hosted job board the careers page uses, or
+        None when the page does not use one of the supported boards.
+        """
+        rippling = RIPPLING_BOARD.search(html) if "rippling" in html.lower() else None
+        if rippling:
+            slug = rippling.group(1) or rippling.group(2)
+            self.logger.info("Careers page uses Rippling board %s", slug)
+            return self._rippling_links(slug)
+
+        bamboo = BAMBOOHR_BOARD.search(html)
+        if bamboo:
+            self.logger.info("Careers page uses BambooHR board %s", bamboo.group(1))
+            return self._bamboohr_links(bamboo.group(1))
+
+        successfactors = SUCCESSFACTORS_LINK.search(html)
+        if successfactors or "rmkcdn.successfactors.com" in html:
+            parsed = urlparse(page_url)
+            base = successfactors.group(1) if successfactors else f"{parsed.scheme}://{parsed.netloc}"
+            self.logger.info("Careers page uses SuccessFactors site %s", base)
+            return self._successfactors_links(base, keywords)
+
+        return None
+
+    def _rippling_links(self, slug: str) -> List[str]:
+        response = self._request_page(f"https://api.rippling.com/platform/api/ats/v1/board/{slug}/jobs")
+        links = []
+        for item in response.json():
+            url = item.get("url", "")
+            if not url:
+                continue
+            links.append(url)
+            location = (item.get("workLocation") or {}).get("label", "")
+            details = self._board_details.setdefault(url, {"title": (item.get("name") or "").strip(), "location": ""})
+            # One posting can be listed once per location; keep them all.
+            if location and location not in details["location"]:
+                details["location"] = f"{details['location']} / {location}" if details["location"] else location
+        return self._deduplicate_urls(links)
+
+    def _bamboohr_links(self, subdomain: str) -> List[str]:
+        response = self._request_page(f"https://{subdomain}.bamboohr.com/careers/list")
+        return self._deduplicate_urls([
+            f"https://{subdomain}.bamboohr.com/careers/{item['id']}"
+            for item in response.json().get("result", [])
+            if item.get("id")
+        ])
+
+    def _successfactors_links(self, base: str, keywords: Optional[List[str]] = None) -> List[str]:
+        links = []
+        for keyword in keywords or [""]:
+            response = self._request_page(f"{base}/search/?q={requests.utils.quote(keyword)}&locationsearch=")
+            soup = BeautifulSoup(response.text, "html.parser")
+            for anchor in soup.select("a[href]"):
+                href = anchor.get("href", "")
+                if href.startswith("/job/") or "/job/" in urlparse(href).path[:5]:
+                    links.append(urljoin(base, href))
+        return self._deduplicate_urls(links)
+
+    def _extract_bamboohr_job(self, job_url: str) -> Dict[str, str]:
+        """
+        BambooHR posting pages are filled in by JavaScript; the same posting
+        is available as JSON from the board's detail feed.
+        """
+        match = BAMBOOHR_JOB.match(job_url)
+        response = self._request_page(f"https://{match.group(1)}.bamboohr.com/careers/{match.group(2)}/detail")
+        opening = response.json().get("result", {}).get("jobOpening", {})
+
+        place = opening.get("location") or {}
+        location = ", ".join(str(part).strip() for part in (place.get("city"), place.get("state"),
+                                                             place.get("addressCountry")) if part)
+        if str(opening.get("isRemote")).lower() == "true" or str(opening.get("locationType")) == "1":
+            location = "Remote"
+        description = BeautifulSoup(opening.get("description") or "", "html.parser").get_text(" ", strip=True)
+        posted = self._parse_date(str(opening.get("datePosted") or ""))
+
+        return {
+            "job_url": job_url,
+            "title": self._clean_text(opening.get("jobOpeningName") or ""),
+            "job_text": self._clean_text(" ".join(filter(None, [
+                opening.get("employmentStatusLabel"), opening.get("minimumExperience"), description]))),
+            "platform": "bamboohr",
+            "post_date": posted.isoformat() if posted and posted <= date.today() else "",
+            "location": location,
+            "employment_type": "Full-time" if "full" in str(opening.get("employmentStatusLabel")).lower() else "",
+            "has_job_schema": True,  # it comes from the board's own job feed
+        }
+
     def extract_job_text(self, job_url: str) -> Dict[str, str]:
         """
         Extracts job title and main job posting text from a job URL.
         """
         try:
+            if BAMBOOHR_JOB.match(job_url):
+                return self._extract_bamboohr_job(job_url)
+
             response = self._request_page(job_url)
             html = response.text
             soup = BeautifulSoup(html, "html.parser")
@@ -286,17 +409,19 @@ class JobScraper:
                 job_text = self._extract_custom_text(soup)
 
             cleaned_text = self._clean_text(job_text)
+            board = self._board_details.get(job_url, {})
 
             self.logger.info("Extracted job text from %s", job_url)
 
             return {
                 "job_url": job_url,
-                "title": title,
+                "title": title or board.get("title", ""),
                 "job_text": cleaned_text,
                 "platform": platform,
                 "post_date": post_date,
-                "location": location,
-                "has_job_schema": bool(job_schema),
+                "location": location or board.get("location", ""),
+                # A link from a job board feed is a posting even without schema data.
+                "has_job_schema": bool(job_schema) or bool(board),
             }
 
         except Exception as error:
