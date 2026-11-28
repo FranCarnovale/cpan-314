@@ -7,7 +7,7 @@ matternet,Matternet,https://mttr.net,Drone Manufacturing,Medical Delivery,North 
 draganfly,Draganfly,https://draganfly.com,Drone Manufacturing,Public Safety/Defense,Canadian Drone Maker,"Saskatoon, SK, Canada",2026-04-16,2026-04-16,Dual use,False
 drone_delivery_canada,Drone Delivery Canada,https://dronedeliverycanada.com,Drone Manufacturing,Autonomous Delivery Logistics,Canadian Drone Maker,"Vaughan, ON, Canada",2026-04-16,2026-04-16,Commercial,False
 ara_robotics,ARA Robotics,https://www.ara-uas.com,Drone Manufacturing,Defense/Commercial RPAS,Canadian Drone Maker,"Montreal, QC, Canada",2026-04-16,2026-04-16,Dual use,False
-volatus_aerospace,Volatus Aerospace,https://volatusaerospace.com,Drone Manufacturing,Full-Service Drone Solutions,Canadian Drone Maker,"Ontario, Canada",2026-04-16,2026-04-16,Other,True
+volatus_aerospace,Volatus Aerospace,https://volatusaerospace.com,Drone Manufacturing,Full-Service Drone Solutions,Canadian Drone Maker,"Ontario, Canada",2026-04-16,2026-04-16,Dual use,False
 aeromao,Aeromao,https://aeromao.com,Drone Manufacturing,Fixed-Wing UAVs,Canadian Drone Maker,Canada,2026-04-16,2026-04-16,Other,True
 skyx_systems,SkyX Systems,https://www.skyx.com,Drone Manufacturing,VTOL Inspection Drones,Canadian Drone Maker,"Markham, ON, Canada",2026-04-16,2026-04-16,Commercial,False
 indro_robotics,InDro Robotics,https://indrorobotics.ca,Drone Manufacturing,Aerial/Ground/Marine Robotics,Canadian Drone Maker,"Victoria, BC, Canada",2026-04-16,2026-04-16,Dual use,True
@@ -15,7 +15,7 @@ micropilot,MicroPilot,https://www.micropilot.com,Drone Technology,UAV Autopilots
 candrone,Candrone,https://www.candrone.com,Drone Services,Distribution/Services,Canadian Drone Maker,"Burnaby, BC, Canada",2026-04-16,2026-04-16,Commercial,False
 aurora_aerial,Aurora Aerial,https://www.auroraaerial.com,Drone Manufacturing,Custom Heavy-Lift Drones,Canadian Drone Maker,Canada,2026-04-16,2026-04-16,Commercial,False
 airmatrix,AirMatrix,https://www.airmatrix.aero,Drone Technology,Traffic Management Software,Canadian Service/Tech Company,"Toronto, ON, Canada",2026-04-16,2026-04-16,Other,True
-kraken_robotics,Kraken Robotics,https://krakenrobotics.com,Drone Technology,Subsea/Maritime Robotics,Canadian Service/Tech Company,"St. John's, NL, Canada",2026-04-16,2026-04-16,Other,True
+kraken_robotics,Kraken Robotics,https://krakenrobotics.com,Drone Technology,Subsea/Maritime Robotics,Canadian Service/Tech Company,"St. John's, NL, Canada",2026-04-16,2026-04-16,Other,False
 spexi,Spexi,https://spexi.io,Drone Services,Aerial Imagery Provider,Canadian Service/Tech Company,"Vancouver, BC, Canada",2026-04-16,2026-04-16,Commercial,False
 hydro_quebec,Hydro-Québec,https://www.hydroquebec.com,Utility,Electric Utility with Drone Program,Utility with Drone Program,"Quebec, Canada",2026-04-16,2026-04-16,Commercial,False
 hydro_one,Hydro One,https://www.hydroone.com,Utility,Electric Utility with Drone Program,Utility with Drone Program,"Ontario, Canada",2026-04-16,2026-04-16,Commercial,False

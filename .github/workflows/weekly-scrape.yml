@@ -1,0 +1,74 @@
+# Weekly run on GitHub's servers: scrape, update the report, email the summary.
+#
+# GitHub schedules in UTC. Monday 8 a.m. Toronto time is 12:00 UTC in summer
+# (EDT) and 13:00 UTC in winter (EST), so the job is started at both times and
+# the scheduler's --if-due check makes sure only one of them actually runs.
+#
+# Settings > Secrets and variables > Actions must hold:
+#   SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, EMAIL_FROM,
+#   SUMMARY_RECIPIENTS, FAILURE_RECIPIENTS (comma-separated addresses)
+#   ANTHROPIC_API_KEY (the organization's key; only used when CLAUDE_ENABLED is true)
+# and, as a repository variable, CLAUDE_ENABLED (true/false).
+
+name: Weekly job scrape
+
+on:
+  schedule:
+    - cron: "0 12 * * 1"
+    - cron: "0 13 * * 1"
+  workflow_dispatch: # "Run workflow" button for a manual run
+
+permissions:
+  contents: write # to commit the updated jobs.csv, report and run history
+
+concurrency:
+  group: weekly-scrape
+  cancel-in-progress: false
+
+jobs:
+  weekly-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run the weekly cycle
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          SUMMARY_RECIPIENTS: ${{ secrets.SUMMARY_RECIPIENTS }}
+          FAILURE_RECIPIENTS: ${{ secrets.FAILURE_RECIPIENTS }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_ENABLED: ${{ vars.CLAUDE_ENABLED }}
+        # A manual run skips the Monday check.
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            python -m scheduling.scheduler --once
+          else
+            python -m scheduling.scheduler --once --if-due
+          fi
+
+      - name: Save the updated data
+        if: always()
+        run: |
+          git config user.name "weekly-scrape"
+          git config user.email "weekly-scrape@users.noreply.github.com"
+          git add jobs.csv run_history.json reports/*.md reports/*.html reports/visualizations
+          git add -f claude_usage.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+          else
+            git commit -m "Weekly run $(date -u +%Y-%m-%d)"
+            git push
+          fi

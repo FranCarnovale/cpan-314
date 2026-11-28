@@ -11,7 +11,9 @@ DRONE_SEGMENTS = {
     "draganfly": ("Dual use", False),
     "drone_delivery_canada": ("Commercial", False),
     "ara_robotics": ("Dual use", False),
-    "volatus_aerospace": ("Other", True),
+    # Confirmed by the stakeholder after Phase II: commercial inspection and
+    # delivery plus defence contracts.
+    "volatus_aerospace": ("Dual use", False),
     "aeromao": ("Other", True),
     "skyx_systems": ("Commercial", False),
     "indro_robotics": ("Dual use", True),
@@ -19,7 +21,9 @@ DRONE_SEGMENTS = {
     "candrone": ("Commercial", False),
     "aurora_aerial": ("Commercial", False),
     "airmatrix": ("Other", True),
-    "kraken_robotics": ("Other", True),
+    # Confirmed by the stakeholder after Phase II: mostly ocean robotics, kept
+    # because some roles work on uncrewed systems.
+    "kraken_robotics": ("Other", False),
     "spexi": ("Commercial", False),
     "hydro_quebec": ("Commercial", False),
     "hydro_one": ("Commercial", False),

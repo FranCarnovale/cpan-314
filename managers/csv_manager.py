@@ -35,6 +35,7 @@ class CSVManager:
             "scraped_date",
             "needs_review",
             "review_reason",
+            "removed_date",
         ]
         self.jobs_file_path = Path(jobs_file)
         self.companies_file_path = Path(companies_file)

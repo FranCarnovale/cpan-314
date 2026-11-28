@@ -529,5 +529,289 @@ class ClaudeClientTests(unittest.TestCase):
         self.assertIn("licence type unclear", job.review_reason)
 
 
+class RemovedPostingTests(unittest.TestCase):
+    def manager(self, folder):
+        manager = CSVManager(str(Path(folder) / "companies.csv"), str(Path(folder) / "jobs.csv"))
+        manager.write_companies([make_company()])
+        return manager
+
+    def test_removed_postings_are_marked_and_come_back_when_listed_again(self):
+        from jobScraper.run_job_scraper import CompanyResult, mark_removed_jobs
+        with tempfile.TemporaryDirectory() as folder:
+            manager = self.manager(folder)
+            manager.append_job(make_job(job_id="a", job_url="https://acme.example/jobs/1"))
+            manager.append_job(make_job(job_id="b", job_url="https://acme.example/jobs/2"))
+
+            listed = CompanyResult("acme", "Acme Drones", job_links=["https://acme.example/jobs/1"])
+            removed = mark_removed_jobs(manager, [listed], today="2026-11-30")
+            self.assertEqual([job.job_id for job in removed], ["b"])
+            self.assertEqual({j.job_id: j.removed_date for j in manager.read_jobs()},
+                             {"a": "", "b": "2026-11-30"})
+
+            back = CompanyResult("acme", "Acme Drones", job_links=["https://acme.example/jobs/2"])
+            mark_removed_jobs(manager, [back], today="2026-12-07")
+            self.assertEqual({j.job_id: j.removed_date for j in manager.read_jobs()},
+                             {"a": "2026-12-07", "b": ""})
+
+    def test_a_site_that_failed_never_removes_postings(self):
+        from jobScraper.run_job_scraper import CompanyResult, mark_removed_jobs
+        with tempfile.TemporaryDirectory() as folder:
+            manager = self.manager(folder)
+            manager.append_job(make_job())
+            failed = CompanyResult("acme", "Acme Drones", ok=False, error="site down")
+            self.assertEqual(mark_removed_jobs(manager, [failed]), [])
+            self.assertTrue(manager.read_jobs()[0].is_active)
+
+    def test_scrape_carries_on_after_a_company_fails(self):
+        from unittest import mock
+        from jobScraper import run_job_scraper
+        with tempfile.TemporaryDirectory() as folder:
+            manager = self.manager(folder)
+            manager.write_companies([make_company("acme"), make_company("beta")])
+            manager.append_job(make_job(company_id="beta", job_id="beta_1"))
+            scraper = mock.Mock()
+            scraper.find_careers_url.side_effect = [RuntimeError("boom"), "https://beta.example/careers"]
+            scraper.extract_job_links.return_value = []  # beta lists nothing but has saved jobs
+            with mock.patch.object(run_job_scraper, "JobScraper", return_value=scraper):
+                results = run_job_scraper.scrape(manager)
+            self.assertEqual([(r.company_id, r.ok) for r in results], [("acme", False), ("beta", False)])
+            self.assertIn("boom", results[0].error)
+            self.assertIn("saved postings kept", results[1].error)
+
+    def test_report_leaves_out_removed_postings_and_counts_them(self):
+        jobs = [make_job(job_id="a"), make_job(job_id="b", removed_date="2026-11-01")]
+        report = AnalyticsEngine(jobs, {"acme": make_company()}).generate_report()
+        self.assertEqual(report.salary_analysis["jobs_total"], 1)
+        self.assertEqual(report.posting_freshness["Postings taken down by the employer (not counted above)"], 1)
+        self.assertEqual(len(report.newest_postings), 1)
+
+    def test_job_board_page_lists_newest_postings_escaped(self):
+        jobs = [make_job(job_id="a", title="Old <b>", scraped_date="2026-01-01"),
+                make_job(job_id="b", title="New", post_date="2026-11-20")]
+        report = AnalyticsEngine(jobs, {"acme": make_company()}).generate_report()
+        self.assertEqual([p["title"] for p in report.newest_postings], ["New", "Old <b>"])
+        self.assertEqual(report.newest_postings[0]["date_label"], "Posted")
+        page = report.to_job_board_html()
+        self.assertIn("Old &lt;b&gt;", page)
+        self.assertIn('src="visualizations/top_skills.png"', page)
+        self.assertIn("Companies hiring", page)
+
+
+class SegmentDecisionTests(unittest.TestCase):
+    def test_stakeholder_confirmed_volatus_and_kraken(self):
+        companies = {company.company_id: company for company in create_companies()}
+        self.assertEqual((companies["volatus_aerospace"].drone_segment,
+                          companies["volatus_aerospace"].needs_review), ("Dual use", False))
+        self.assertEqual((companies["kraken_robotics"].drone_segment,
+                          companies["kraken_robotics"].needs_review), ("Other", False))
+
+
+class ClaudeSampleTests(unittest.TestCase):
+    def test_sample_mixes_pilot_maintenance_and_engineering(self):
+        from clients.claude_sample_review import pick_sample, role_group
+        titles = ["RPAS Pilot", "Flight Operator", "AME Technician", "Maintenance Lead",
+                  "Software Engineer", "Ingénieur logiciel", "Sales Manager", "Marketing Lead"]
+        jobs = [make_job(job_id=f"j{i}", title=title) for i, title in enumerate(titles)]
+        jobs.append(make_job(job_id="gone", title="Pilot", removed_date="2026-01-01"))
+        sample = pick_sample(jobs, size=7)
+        groups = [role_group(job.title) for job in sample]
+        self.assertEqual(groups[:3], ["Drone pilot", "Maintenance", "Engineering"])
+        self.assertEqual(groups.count("Other"), 1)  # only fills what the three groups cannot
+        self.assertNotIn("gone", [job.job_id for job in sample])
+
+    def test_run_sample_does_not_change_the_saved_jobs(self):
+        from clients.claude_sample_review import run_sample
+        jobs = [make_job(job_id="j1", title="RPAS Pilot", certifications_required="")]
+
+        def check(job, text):
+            job.certifications_required = "Transport Canada Advanced RPAS"
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "sample.csv"
+            self.assertEqual(run_sample(jobs, lambda job: "text", check, output=output), 1)
+            row = next(csv.DictReader(output.open(encoding="utf-8")))
+        self.assertEqual(row["claude_certifications"], "Transport Canada Advanced RPAS")
+        self.assertEqual(row["reviewer_correct"], "")
+        self.assertEqual(jobs[0].certifications_required, "")
+
+    def test_score_needs_every_row_marked_and_90_percent(self):
+        from clients.claude_sample_review import SAMPLE_HEADERS, score
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.csv"
+
+            def write(marks):
+                with path.open("w", newline="", encoding="utf-8") as f:
+                    writer = csv.DictWriter(f, fieldnames=SAMPLE_HEADERS)
+                    writer.writeheader()
+                    writer.writerows({"job_id": str(i), "reviewer_correct": m} for i, m in enumerate(marks))
+
+            write(["yes"] * 19 + [""])
+            self.assertFalse(score(path)["approved"])  # one not reviewed yet
+            write(["yes"] * 18 + ["no", "no"])
+            self.assertTrue(score(path)["approved"])   # 90%
+            write(["yes"] * 17 + ["no"] * 3)
+            self.assertFalse(score(path)["approved"])  # 85%
+            self.assertFalse(score(Path(folder) / "missing.csv")["approved"])
+
+    def test_budget_status_warns_before_the_cap(self):
+        import json
+        from clients.claude_api_client import ClaudeAPIClient
+        with tempfile.TemporaryDirectory() as folder:
+            usage = Path(folder) / "usage.json"
+            client = ClaudeAPIClient(monthly_budget=50.0, usage_file=str(usage))
+            self.assertEqual(client.budget_status(), "ok")
+            for spent, status in ((40.0, "near_cap"), (49.9, "reached")):
+                usage.write_text(json.dumps({client._month(): {"calls": 1, "cost_usd": spent}}))
+                self.assertEqual(client.budget_status(), status)
+
+
+class SchedulerTests(unittest.TestCase):
+    class FakeNotifier:
+        def __init__(self):
+            self.sent = []
+
+        def send(self, recipients, subject, body, attachments=()):
+            self.sent.append((recipients, subject, body))
+            return "sent"
+
+    ENV = {"SUMMARY_RECIPIENTS": "stakeholder@example.com, newsletter@example.com",
+           "FAILURE_RECIPIENTS": "stakeholder@example.com, lead@example.com"}
+
+    def make(self, folder, now, env=None):
+        from scheduling.scheduler import Scheduler
+        notifier = self.FakeNotifier()
+        scheduler = Scheduler(notifier=notifier, history_file=Path(folder) / "history.json",
+                              env=env if env is not None else dict(self.ENV), clock=lambda: now)
+        return scheduler, notifier
+
+    @staticmethod
+    def toronto(*args):
+        from datetime import datetime
+        from scheduling.scheduler import TIMEZONE
+        return datetime(*args, tzinfo=TIMEZONE)
+
+    def test_next_run_is_monday_8am_toronto_in_summer_and_winter(self):
+        from datetime import timezone
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler, _ = self.make(folder, self.toronto(2026, 11, 28, 10))  # Saturday
+            self.assertEqual(scheduler.next_run_time, self.toronto(2026, 11, 30, 8))
+            self.assertEqual(scheduler.next_run_time.astimezone(timezone.utc).hour, 13)  # EST
+            summer = scheduler.get_next_run_time(self.toronto(2026, 7, 6, 8))  # exactly Monday 8 a.m.
+            self.assertEqual(summer, self.toronto(2026, 7, 13, 8))
+            self.assertEqual(self.toronto(2026, 7, 6, 8).astimezone(timezone.utc).hour, 12)  # EDT
+
+    def test_is_due_only_once_on_monday_from_8am(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scheduler, _ = self.make(folder, self.toronto(2026, 11, 30, 9))
+            self.assertFalse(scheduler.is_due(self.toronto(2026, 11, 30, 7, 59)))
+            self.assertFalse(scheduler.is_due(self.toronto(2026, 12, 1, 9)))
+            self.assertTrue(scheduler.is_due())
+            scheduler._record_run({"date": "2026-11-30", "status": "error"})
+            self.assertTrue(scheduler.is_due())  # a crashed run is retried
+            scheduler._record_run({"date": "2026-11-30", "status": "partial"})
+            self.assertFalse(scheduler.is_due())
+
+    def test_consecutive_failures(self):
+        from scheduling.scheduler import consecutive_failures
+        runs = [{"status": "partial", "failed_companies": {"x": "down"}},
+                {"status": "ok", "failed_companies": {}},
+                {"status": "partial", "failed_companies": {"x": "down"}},
+                {"status": "error"},
+                {"status": "partial", "failed_companies": {"x": "down"}},
+                {"status": "partial", "failed_companies": {"x": "down", "y": "down"}}]
+        self.assertEqual(consecutive_failures(runs, "x"), 3)
+        self.assertEqual(consecutive_failures(runs, "y"), 1)
+
+    def test_summary_email_lists_postings_failures_and_budget_warning(self):
+        from scheduling.scheduler import CycleResult, build_summary_email
+        from jobScraper.run_job_scraper import CompanyResult
+        report = AnalyticsEngine([make_job()], {"acme": make_company()}).generate_report()
+        cycle = CycleResult(
+            "2026-11-30",
+            [CompanyResult("acme", "Acme Drones"), CompanyResult("bc_hydro", "BC Hydro", ok=False, error="blocked")],
+            new_jobs=[make_job(title="RPAS Pilot")], removed_jobs=[make_job(title="Old Role")], report=report,
+            claude_note="Claude checks are on for new and flagged postings.",
+            cost_report={"month_cost_usd": 41.0, "monthly_budget_usd": 50.0, "month_calls": 900,
+                         "budget_status": "near_cap"},
+            repeated_failures={"bc_hydro": 3})
+        subject, body = build_summary_email(cycle)
+        self.assertIn("1 new, 1 removed", subject)
+        self.assertIn("RPAS Pilot", body)
+        self.assertIn("Old Role", body)
+        self.assertIn("$41.00 of $50.00 (82%)", body)
+        self.assertIn("WARNING", body)
+        self.assertIn("BC Hydro: blocked", body)
+        self.assertIn("Failed 3 weeks in a row", body)
+        self.assertLess(body.index("Claude checks"), body.index("could not be reached"))  # failures at the bottom
+        self.assertEqual(cycle.status, "partial")
+
+    def test_claude_waits_for_an_approved_sample(self):
+        from scheduling.scheduler import claude_setting
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "sample.csv"
+            self.assertFalse(claude_setting({}, missing)[0])
+            use, note = claude_setting({"CLAUDE_ENABLED": "true"}, missing)
+            self.assertFalse(use)
+            self.assertIn("waiting for the sample review", note)
+
+    def run_cycle_with(self, folder, scrape_result=None, scrape_error=None):
+        from unittest import mock
+        from scheduling import scheduler as module
+        manager = CSVManager(str(Path(folder) / "companies.csv"), str(Path(folder) / "jobs.csv"))
+        manager.write_companies([make_company()])
+        scheduler, notifier = self.make(folder, self.toronto(2026, 11, 30, 8, 5))
+        scheduler.csv_manager = manager
+        patches = [
+            mock.patch.object(module, "scrape", side_effect=scrape_error, return_value=scrape_result),
+            mock.patch.object(module, "generate_report",
+                              return_value=AnalyticsEngine([], {}).generate_report()),
+            mock.patch.object(module, "USAGE_FILE", Path(folder) / "usage.json"),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return scheduler.run_cycle(), notifier, scheduler
+
+    def test_partial_run_sends_the_summary(self):
+        from jobScraper.run_job_scraper import CompanyResult
+        with tempfile.TemporaryDirectory() as folder:
+            results = [CompanyResult("acme", "Acme Drones"), CompanyResult("x", "X Corp", ok=False, error="down")]
+            cycle, notifier, scheduler = self.run_cycle_with(folder, scrape_result=results)
+            self.assertEqual(cycle.status, "partial")
+            recipients, subject, body = notifier.sent[0]
+            self.assertEqual(recipients, ["stakeholder@example.com", "newsletter@example.com"])
+            self.assertIn("X Corp: down", body)
+            self.assertIn("Spending this month: $0.00 of $50.00", body)
+            self.assertEqual(scheduler._load_history()[-1]["failed_companies"], {"x": "down"})
+
+    def test_crash_or_every_site_failing_sends_a_failure_email(self):
+        from jobScraper.run_job_scraper import CompanyResult
+        with tempfile.TemporaryDirectory() as folder:
+            cycle, notifier, scheduler = self.run_cycle_with(folder, scrape_error=RuntimeError("disk full"))
+            self.assertIsNone(cycle)
+            recipients, subject, body = notifier.sent[0]
+            self.assertEqual(recipients, ["stakeholder@example.com", "lead@example.com"])
+            self.assertTrue(subject.startswith("FAILED"))
+            self.assertIn("disk full", body)
+            self.assertEqual(scheduler._load_history()[-1]["status"], "error")
+
+        with tempfile.TemporaryDirectory() as folder:
+            results = [CompanyResult("acme", "Acme Drones", ok=False, error="no network")]
+            cycle, notifier, _ = self.run_cycle_with(folder, scrape_result=results)
+            self.assertEqual(cycle.status, "failed")
+            self.assertTrue(notifier.sent[0][1].startswith("FAILED"))
+            self.assertIn("no network", notifier.sent[0][2])
+
+    def test_without_smtp_the_email_is_saved_to_the_outbox(self):
+        from scheduling.scheduler import EmailNotifier, EmailSettings
+        with tempfile.TemporaryDirectory() as folder:
+            notifier = EmailNotifier(EmailSettings.from_env({}), outbox_dir=Path(folder))
+            result = notifier.send(["a@example.com"], "Weekly update", "body")
+            self.assertIn("saved to", result)
+            saved = list(Path(folder).glob("*_summary.txt"))
+            self.assertEqual(len(saved), 1)
+            self.assertIn("Subject: Weekly update", saved[0].read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

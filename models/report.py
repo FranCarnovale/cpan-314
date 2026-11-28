@@ -11,7 +11,8 @@ class Report:
     def __init__(self, report_type: str, date_generated: date, top_skills: dict, top_certifications: dict,
                  salary_analysis: dict, industry_breakdown: dict, regional_breakdown: dict,
                  segment_breakdown: dict | None = None, posting_freshness: dict | None = None,
-                 review_flags: dict | None = None, job_review_flags: list[dict] | None = None):
+                 review_flags: dict | None = None, job_review_flags: list[dict] | None = None,
+                 newest_postings: list[dict] | None = None, companies_hiring: int = 0):
         self.report_type = report_type
         self.date_generated = date_generated
         self.top_skills = top_skills or {}
@@ -23,6 +24,8 @@ class Report:
         self.posting_freshness = posting_freshness or {}
         self.review_flags = review_flags or {}
         self.job_review_flags = job_review_flags or []
+        self.newest_postings = newest_postings or []
+        self.companies_hiring = companies_hiring
 
     # Short explanations printed under a section heading.
     SECTION_NOTES = {
@@ -90,6 +93,74 @@ class Report:
     {sections}</body>
 </html>"""
     
+    # Charts shown on the job board page, in order: (file name, alt text).
+    JOB_BOARD_CHARTS = [
+        ("top_skills.png", "Top skills"),
+        ("top_certifications.png", "Top certifications"),
+        ("segment_breakdown.png", "Jobs by drone segment"),
+        ("regional_breakdown.png", "Jobs by region"),
+    ]
+
+    def to_job_board_html(self, charts_dir: str = "visualizations") -> str:
+        """
+        A simple stand-alone page for the job board with the main charts and
+        the newest postings. The Markdown and HTML report files stay the main
+        output; this page is the starting point for putting it on the site.
+        """
+        totals = self.salary_analysis
+        stats = [
+            ("Open postings", totals.get("jobs_total", 0)),
+            ("Companies hiring", self.companies_hiring),
+            ("With a stated salary", totals.get("jobs_with_salary", 0)),
+        ]
+        stat_html = "".join(f'<div class="stat"><span>{escape(str(value))}</span>{escape(label)}</div>'
+                            for label, value in stats)
+        chart_html = "".join(
+            f'<figure><img src="{escape(charts_dir)}/{name}" alt="{escape(alt)}"><figcaption>{escape(alt)}'
+            f'</figcaption></figure>' for name, alt in self.JOB_BOARD_CHARTS)
+        rows = "".join(
+            f'<tr><td><a href="{escape(p["url"])}">{escape(p["title"] or "Untitled posting")}</a></td>'
+            f'<td>{escape(p["company"])}</td><td>{escape(p["location"])}</td>'
+            f'<td>{escape(p["date_label"])} {escape(p["date"])}</td></tr>'
+            for p in self.newest_postings) or '<tr><td colspan="4">No postings yet.</td></tr>'
+        return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drone Jobs - {self.date_generated}</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; margin: 0 auto; max-width: 1000px; padding: 16px; color: #222; background: #fff; }}
+  h1 {{ margin-bottom: 4px; }}
+  .updated {{ color: #666; margin-top: 0; }}
+  .stats {{ display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }}
+  .stat {{ flex: 1 1 150px; border: 1px solid #ddd; border-radius: 6px; padding: 12px; color: #555; }}
+  .stat span {{ display: block; font-size: 1.8em; font-weight: 600; color: #222; }}
+  .charts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }}
+  figure {{ margin: 0; border: 1px solid #ddd; border-radius: 6px; padding: 8px; }}
+  img {{ width: 100%; height: auto; }}
+  figcaption {{ color: #555; font-size: 0.9em; }}
+  .table-wrap {{ overflow-x: auto; }}
+  table {{ width: 100%; border-collapse: collapse; }}
+  th, td {{ text-align: left; padding: 8px; border-bottom: 1px solid #eee; vertical-align: top; }}
+  .note {{ color: #666; font-size: 0.9em; }}
+</style>
+</head>
+<body>
+<h1>Drone Industry Jobs</h1>
+<p class="updated">Updated {self.date_generated}</p>
+<div class="stats">{stat_html}</div>
+<h2>Newest postings</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Job</th><th>Company</th><th>Location</th><th>Date</th></tr></thead>
+<tbody>{rows}</tbody>
+</table></div>
+<p class="note">"First seen" is the date our scraper found the posting; the employer did not publish a posted date.</p>
+<h2>Market at a glance</h2>
+<div class="charts">{chart_html}</div>
+</body>
+</html>"""
+
     def export_visualizations(self, output_dir: str = "reports/visualizations") -> list[Path]:
         output_path = Path(output_dir)
         output_path.mkdir(parents=True, exist_ok=True)

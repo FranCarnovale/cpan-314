@@ -12,7 +12,9 @@ Rules agreed with the stakeholder:
 - Spending stops at a monthly budget (default $50), tracked in a small JSON file.
 
 Needs the `anthropic` package and an API key (ANTHROPIC_API_KEY, or a profile
-from `ant auth login`).
+from `ant auth login`). The key and billing belong to the organization's
+Claude account, not a personal one; on the hosted weekly run the key is stored
+as a secret (see README).
 """
 from __future__ import annotations
 
@@ -33,6 +35,10 @@ MAX_JOB_TEXT_CHARS = 20_000
 # A request is not started unless at least this much budget is left, so one
 # call cannot push the month over the cap.
 MIN_BUDGET_PER_CALL_USD = 0.25
+
+# Share of the monthly budget at which the weekly email warns that spending is
+# getting close to the cap, so the budget can be raised before checks stop.
+BUDGET_WARNING_SHARE = 0.8
 
 SEGMENTS = ["Commercial", "Defense", "Dual use", "Other"]
 EXPERIENCE_LEVELS = ["Intern", "Junior", "Mid", "Senior", "Lead", "Director", ""]
@@ -175,7 +181,20 @@ class ClaudeAPIClient:
             "month_cost_usd": round(month["cost_usd"], 4),
             "monthly_budget_usd": self.monthly_budget,
             "budget_left_usd": round(self.budget_left(), 4),
+            "budget_status": self.budget_status(),
         }
+
+    def budget_status(self) -> str:
+        """
+        "ok", "near_cap" (BUDGET_WARNING_SHARE of the budget used) or "reached"
+        (checks have stopped for the rest of the month).
+        """
+        left = self.budget_left()
+        if left < MIN_BUDGET_PER_CALL_USD:
+            return "reached"
+        if self.monthly_budget - left >= self.monthly_budget * BUDGET_WARNING_SHARE:
+            return "near_cap"
+        return "ok"
 
     def budget_left(self) -> float:
         spent = self._load_usage().get(self._month(), {}).get("cost_usd", 0.0)

@@ -1,5 +1,8 @@
 import argparse
 import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -101,11 +104,29 @@ def build_csv_manager() -> CSVManager:
     )
 
 
-def scrape(csv_manager: CSVManager, claude: ClaudeCheck | None = None, only: list[str] | None = None) -> None:
+@dataclass
+class CompanyResult:
+    """
+    What happened to one company in a scraping run. ok is False when the site
+    could not be read, so its saved postings are left untouched.
+    """
+    company_id: str
+    name: str
+    ok: bool = True
+    error: str = ""
+    job_links: list[str] = field(default_factory=list)
+    new_jobs: list[Job] = field(default_factory=list)
+
+
+def scrape(csv_manager: CSVManager, claude: ClaudeCheck | None = None,
+           only: list[str] | None = None) -> list[CompanyResult]:
     """
     Reads companies.csv, scrapes career pages and appends new jobs to jobs.csv.
     With Claude turned on, each new posting is also checked by Claude.
     only: limit the run to these company_ids.
+
+    Returns one CompanyResult per company. A company whose site fails is
+    recorded and the run carries on with the next one.
     """
     companies = csv_manager.read_companies()
     if only:
@@ -113,69 +134,127 @@ def scrape(csv_manager: CSVManager, claude: ClaudeCheck | None = None, only: lis
     scraper = JobScraper()
     parser = JobParser()
     claude = claude or ClaudeCheck(None)
+    saved_counts = Counter(str(job.company_id) for job in csv_manager.read_jobs() if job.is_active)
 
     print(f"Loaded {len(companies)} companies.")
 
+    results = []
     for company in companies:
         print(f"\n{'=' * 70}")
         print(f"Company: {company.name} | {company.website}")
-
-        careers_url = scraper.find_careers_url(company.website)
-        if not careers_url:
-            print(f"  No careers page found — skipping.")
-            continue
-
-        print(f"  Careers URL: {careers_url}")
-
-        drone_only = is_drone_program_employer(company)
-        job_links = scraper.extract_job_links(careers_url, keywords=DRONE_SEARCH_TERMS if drone_only else None)
-        print(f"  Found {len(job_links)} job link(s)." + (" (drone roles only)" if drone_only else ""))
-
-        saved = 0
-        for job_url in job_links:
-            # Skip links that cannot be a posting before spending a request on them.
-            if not looks_like_job_posting(job_url, careers_url=careers_url, has_job_schema=True):
-                print(f"  Skipped (careers page, not a posting): {job_url}")
-                continue
-
-            scraped = scraper.extract_job_text(job_url)
-
-            if not scraped.get("title") and not scraped.get("job_text"):
-                print(f"  Skipping {job_url} — no content extracted.")
-                continue
-
-            if not looks_like_job_posting(
-                job_url,
-                title=scraped.get("title", ""),
-                careers_url=careers_url,
-                has_job_schema=scraped.get("has_job_schema", False),
-            ):
-                print(f"  Skipped (not a job posting): {scraped.get('title') or job_url}")
-                continue
-
-            if drone_only and not is_drone_related(scraped.get("title", ""), scraped.get("job_text", "")):
-                print(f"  Skipped (not a drone role): {scraped.get('title') or job_url}")
-                continue
-
-            job = parser.parse(scraped, company)
-
-            if csv_manager.has_job(job.job_id):
-                print(f"  Skipped (already saved): {job.title or job_url}")
-                continue
-
-            claude.apply(job, scraped.get("job_text", ""))
-
-            try:
-                csv_manager.append_job(job)
-                flag = "  (flagged for review)" if job.needs_review else ""
-                print(f"  Saved: [{job.experience_level or '?'}] {job.title or job_url}{flag}")
-                saved += 1
-            except ValueError as error:
-                print(f"  Skipped: {error}")
-
-        print(f"  {saved}/{len(job_links)} jobs saved for {company.name}.")
+        result = CompanyResult(str(company.company_id), company.name)
+        try:
+            _scrape_company(company, result, scraper, parser, csv_manager, claude,
+                            has_saved_jobs=saved_counts[str(company.company_id)] > 0)
+        except Exception as error:  # one broken site must not stop the weekly run
+            result.ok, result.error = False, f"unexpected error: {error}"
+        if not result.ok:
+            print(f"  Failed: {result.error}")
+        results.append(result)
 
     print("\nScraping complete.")
+    return results
+
+
+def _scrape_company(company, result: CompanyResult, scraper: JobScraper, parser: JobParser,
+                    csv_manager: CSVManager, claude: ClaudeCheck, has_saved_jobs: bool) -> None:
+    careers_url = scraper.find_careers_url(company.website)
+    if not careers_url:
+        result.ok, result.error = False, "no careers page found (site down or moved)"
+        return
+
+    print(f"  Careers URL: {careers_url}")
+
+    drone_only = is_drone_program_employer(company)
+    job_links = scraper.extract_job_links(careers_url, keywords=DRONE_SEARCH_TERMS if drone_only else None)
+    print(f"  Found {len(job_links)} job link(s)." + (" (drone roles only)" if drone_only else ""))
+
+    # The scraper returns no links both when a board is empty and when the page
+    # failed to load. If we already have postings for this company, assume the
+    # page failed rather than mark every one of them as taken down.
+    if not job_links and has_saved_jobs:
+        result.ok, result.error = False, "careers page listed no postings; saved postings kept"
+        return
+    result.job_links = list(job_links)
+
+    saved = 0
+    for job_url in job_links:
+        # Skip links that cannot be a posting before spending a request on them.
+        if not looks_like_job_posting(job_url, careers_url=careers_url, has_job_schema=True):
+            print(f"  Skipped (careers page, not a posting): {job_url}")
+            continue
+
+        # Already saved: no need to fetch the page again.
+        if csv_manager.has_job(parser._generate_job_id(company.company_id, job_url)):
+            print(f"  Skipped (already saved): {job_url}")
+            continue
+
+        scraped = scraper.extract_job_text(job_url)
+
+        if not scraped.get("title") and not scraped.get("job_text"):
+            print(f"  Skipping {job_url} — no content extracted.")
+            continue
+
+        if not looks_like_job_posting(
+            job_url,
+            title=scraped.get("title", ""),
+            careers_url=careers_url,
+            has_job_schema=scraped.get("has_job_schema", False),
+        ):
+            print(f"  Skipped (not a job posting): {scraped.get('title') or job_url}")
+            continue
+
+        if drone_only and not is_drone_related(scraped.get("title", ""), scraped.get("job_text", "")):
+            print(f"  Skipped (not a drone role): {scraped.get('title') or job_url}")
+            continue
+
+        job = parser.parse(scraped, company)
+
+        if csv_manager.has_job(job.job_id):
+            print(f"  Skipped (already saved): {job.title or job_url}")
+            continue
+
+        claude.apply(job, scraped.get("job_text", ""))
+
+        try:
+            csv_manager.append_job(job)
+            flag = "  (flagged for review)" if job.needs_review else ""
+            print(f"  Saved: [{job.experience_level or '?'}] {job.title or job_url}{flag}")
+            result.new_jobs.append(job)
+            saved += 1
+        except ValueError as error:
+            print(f"  Skipped: {error}")
+
+    print(f"  {saved}/{len(job_links)} new jobs saved for {company.name}.")
+
+
+def mark_removed_jobs(csv_manager: CSVManager, results: list[CompanyResult],
+                      today: str | None = None) -> list[Job]:
+    """
+    Marks saved postings that are no longer listed on their company's careers
+    page as removed (removed_date = today) and returns the newly removed ones.
+    Only companies whose page was read successfully are checked, so a site
+    that is down never makes its postings look removed. A posting that shows
+    up again is made active again.
+    """
+    today = today or date.today().isoformat()
+    listed = {result.company_id: set(result.job_links) for result in results if result.ok}
+    jobs = csv_manager.read_jobs()
+    removed, changed = [], False
+    for job in jobs:
+        links = listed.get(str(job.company_id))
+        if links is None:
+            continue
+        if job.is_active and job.job_url not in links:
+            job.removed_date = today
+            removed.append(job)
+            changed = True
+        elif not job.is_active and job.job_url in links:
+            job.removed_date = ""
+            changed = True
+    if changed:
+        csv_manager.write_jobs(jobs)
+    return removed
 
 
 def refresh(csv_manager: CSVManager, claude: ClaudeCheck | None = None) -> None:
@@ -219,7 +298,7 @@ def refresh(csv_manager: CSVManager, claude: ClaudeCheck | None = None) -> None:
     print(f"\nRefresh complete: {updated} updated, {unchanged} kept as they were.")
 
 
-def generate_report(csv_manager: CSVManager) -> None:
+def generate_report(csv_manager: CSVManager):
     """
     Builds the job market report from jobs.csv and companies.csv and saves it
     as Markdown and HTML, plus charts, under reports/.
@@ -236,9 +315,12 @@ def generate_report(csv_manager: CSVManager) -> None:
     # A short stand-alone list of everything a person should check, for the weekly email.
     (reports_dir / "flagged_for_review.md").write_text(report.review_list_markdown(), encoding="utf-8")
     charts = report.export_visualizations(str(reports_dir / "visualizations"))
+    # Preview of the report as a simple job board page (charts and newest postings).
+    (reports_dir / "job_board_page.html").write_text(report.to_job_board_html("visualizations"), encoding="utf-8")
 
     print(f"Report saved to {reports_dir} ({len(jobs)} jobs, {len(charts)} charts, "
           f"{len(report.review_flags)} companies and {len(report.job_review_flags)} jobs flagged for review).")
+    return report
 
 
 def main() -> None:
@@ -264,7 +346,10 @@ def main() -> None:
     if args.refresh:
         refresh(csv_manager, claude)
     elif not args.report_only:
-        scrape(csv_manager, claude, only=args.companies)
+        results = scrape(csv_manager, claude, only=args.companies)
+        removed = mark_removed_jobs(csv_manager, results)
+        if removed:
+            print(f"{len(removed)} posting(s) no longer listed by their employer were marked as removed.")
 
     if claude.checked:
         report = claude.client.get_cost_report() if claude.client else {}

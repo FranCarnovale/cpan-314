@@ -4,7 +4,7 @@ class Job:
     def __init__(self, job_id: str, company_id: str, company_name: str, company_website: str, job_url: str, title: str,
                  skills_required: str, certifications_required: str, experience_level: str, salary_min: float,
                  salary_max: float, location: str, employment_type: str, post_date: str, scraped_date: str,
-                 needs_review: str | bool = False, review_reason: str = ""):
+                 needs_review: str | bool = False, review_reason: str = "", removed_date: str = ""):
         self.job_id = job_id
         self.company_id = company_id
         self.company_name = company_name
@@ -24,6 +24,9 @@ class Job:
         # that is asked for but not named exactly). review_reason says why.
         self.needs_review = str(needs_review).strip().lower() in ("true", "1", "yes")
         self.review_reason = review_reason or ""
+        # Date the weekly run found the posting gone from the employer's site.
+        # Blank while the posting is still listed.
+        self.removed_date = removed_date or ""
 
         self.REQUIRED_JOB_FIELDS = [
             "company_name",
@@ -41,6 +44,10 @@ class Job:
         reasons = [reason for reason in dict.fromkeys(reasons) if reason]
         self.needs_review = bool(reasons)
         self.review_reason = "; ".join(reasons)
+
+    @property
+    def is_active(self) -> bool:
+        return not self.removed_date
 
     def validate_data(self) -> bool:
         for field in self.REQUIRED_JOB_FIELDS:
@@ -67,4 +74,5 @@ class Job:
             "scraped_date": self.scraped_date,
             "needs_review": str(self.needs_review),
             "review_reason": self.review_reason,
+            "removed_date": self.removed_date,
         }

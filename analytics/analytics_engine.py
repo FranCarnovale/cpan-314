@@ -7,8 +7,13 @@ from datetime import date
 class AnalyticsEngine:
     MIN_ANNUAL_SALARY = 10_000
 
+    NEWEST_POSTINGS = 20
+
     def __init__(self, jobs: List[Job], companies_data: dict[str, Company]):
-        self.jobs = jobs
+        # Postings the employer has taken down are kept in jobs.csv for the
+        # record but left out of the analysis.
+        self.jobs = [job for job in jobs if job.is_active]
+        self.removed_jobs = [job for job in jobs if not job.is_active]
         self.companies_data = companies_data
 
     def generate_report(self) -> Report:
@@ -24,6 +29,8 @@ class AnalyticsEngine:
             posting_freshness=self._get_posting_freshness(),
             review_flags=self._get_review_flags(),
             job_review_flags=self._get_job_review_flags(),
+            newest_postings=self._get_newest_postings(),
+            companies_hiring=len({str(job.company_id) for job in self.jobs}),
         )
 
     # Helpers
@@ -63,7 +70,26 @@ class AnalyticsEngine:
             "Employer posted in last 30 days": sum(1 for age in posted_ages if age <= 30),
             "Average days since first seen (by our scraper)": round(mean(seen_ages), 1) if seen_ages else "n/a",
             "First seen (by our scraper) in last 30 days": sum(1 for age in seen_ages if age <= 30),
+            "Postings taken down by the employer (not counted above)": len(self.removed_jobs),
         }
+
+    def _get_newest_postings(self) -> list[dict]:
+        # Newest active postings for the job board page. Uses the employer's
+        # posted date when known, otherwise the date we first saw the posting.
+        def newest_first(job: Job) -> str:
+            return (job.post_date or job.scraped_date or "")[:10]
+
+        return [
+            {
+                "title": job.title,
+                "company": job.company_name,
+                "location": job.location or "Not stated",
+                "url": job.job_url,
+                "date": newest_first(job),
+                "date_label": "Posted" if job.post_date else "First seen",
+            }
+            for job in sorted(self.jobs, key=newest_first, reverse=True)[:self.NEWEST_POSTINGS]
+        ]
 
     def _get_job_review_flags(self) -> list[dict]:
         # Jobs a person should check, for example a certification that is asked
