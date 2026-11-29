@@ -256,7 +256,7 @@ class JobScraper:
 
         except Exception as error:
             self.logger.error("Failed to extract job links from %s: %s", careers_url, error)
-            return []
+            raise
 
     def extract_job_text(self, job_url: str) -> Dict[str, str]:
         """

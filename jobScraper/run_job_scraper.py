@@ -29,66 +29,92 @@ def scrape(csv_manager: CSVManager) -> None:
     parser = JobParser()
 
     active_jobs = {}
-
+    failed_companies = []
+    
     print(f"Loaded {len(companies)} companies.")
 
     for company in companies:
         print(f"\n{'=' * 70}")
         print(f"Company: {company.name} | {company.website}")
 
-        careers_url = scraper.find_careers_url(company.website)
-        if not careers_url:
-            print(f"  No careers page found — skipping.")
-            continue
-
-        print(f"  Careers URL: {careers_url}")
-
-        job_links = scraper.extract_job_links(careers_url)
-        print(f"  Found {len(job_links)} job link(s).")
-
-        valid_job_urls = []
-
-        saved = 0
-        for job_url in job_links:
-            # Skip links that cannot be a posting before spending a request on them.
-            if not looks_like_job_posting(job_url, careers_url=careers_url, has_job_schema=True):
-                print(f"  Skipped (careers page, not a posting): {job_url}")
+        try:
+            careers_url = scraper.find_careers_url(company.website)
+            if not careers_url:
+                print(f"  No careers page found — skipping.")
+                failed_companies.append(company.name)
                 continue
 
-            scraped = scraper.extract_job_text(job_url)
-
-            if not scraped.get("title") and not scraped.get("job_text"):
-                print(f"  Skipping {job_url} — no content extracted.")
-                continue
-
-            if not looks_like_job_posting(
-                job_url,
-                title=scraped.get("title", ""),
-                careers_url=careers_url,
-                has_job_schema=scraped.get("has_job_schema", False),
-            ):
-                print(f"  Skipped (not a job posting): {scraped.get('title') or job_url}")
-                continue
-            
-            valid_job_urls.append(job_url)
-
-            job = parser.parse(scraped, company)
+            print(f"  Careers URL: {careers_url}")
 
             try:
-                csv_manager.append_job(job)
-                print(f"  Saved: [{job.experience_level or '?'}] {job.title or job_url}")
-                saved += 1
-            except ValueError as error:
-                print(f"  Skipped: {error}")
-        active_jobs[company.name] = valid_job_urls
+                job_links = scraper.extract_job_links(careers_url)
+            except Exception as e:
+                print(f"  Failed to extract job links: {e}")
+                failed_companies.append(company.name)
+                continue
 
-        print(f"  {saved}/{len(job_links)} jobs saved for {company.name}.")
+            print(f"  Found {len(job_links)} job link(s).")
+
+            if not job_links:
+                print(f"  No job links found for {company.name}.")
+            
+            valid_job_urls = []
+
+            saved = 0
+            for job_url in job_links:
+                try:
+                    # Skip links that cannot be a posting before spending a request on them.
+                    if not looks_like_job_posting(job_url, careers_url=careers_url, has_job_schema=True):
+                        print(f"  Skipped (careers page, not a posting): {job_url}")
+                        continue
+                    
+                    # The careers page currently lists this posting.
+                    valid_job_urls.append(job_url)
+
+                    scraped = scraper.extract_job_text(job_url)
+
+                    if not scraped.get("title") and not scraped.get("job_text"):
+                        print(f"  Skipping {job_url} — no content extracted.")
+                        continue
+
+                    if not looks_like_job_posting(
+                        job_url,
+                        title=scraped.get("title", ""),
+                        careers_url=careers_url,
+                        has_job_schema=scraped.get("has_job_schema", False),
+                    ):
+                        print(f"  Skipped (not a job posting): {scraped.get('title') or job_url}")
+                        continue
+
+                    job = parser.parse(scraped, company)
+
+                    try:
+                        csv_manager.append_job(job)
+                        print(f"  Saved: [{job.experience_level or '?'}] {job.title or job_url}")
+                        saved += 1
+                    except ValueError as error:
+                        print(f"  Skipped: {error}")
+                except Exception as e:
+                    print(f"  Failed to process job {job_url}: {e}")
+                    continue
+            active_jobs[company.name] = valid_job_urls
+
+            print(f"  {saved}/{len(job_links)} jobs saved for {company.name}.")
+        except Exception as e:
+            print(f"  Company scrape failed for {company.name}: {e}")
+            failed_companies.append(company.name)
+            continue
 
     reports_dir = PROJECT_ROOT / "reports"
     reports_dir.mkdir(exist_ok=True)
     active_jobs_path = reports_dir / "active_jobs.json"
     active_jobs_path.write_text(json.dumps(active_jobs, indent=4), encoding="utf-8")
     print(f"\nActive jobs snapshot saved to {active_jobs_path}.")
+
+    scrape_status_path = reports_dir / "scrape_status.json"
+    scrape_status = { "failed_companies": failed_companies }
+    scrape_status_path.write_text(json.dumps(scrape_status, indent=4), encoding="utf-8")
+    print(f"Scrape status saved to {scrape_status_path}.")
     print("\nScraping complete.")
 
 
