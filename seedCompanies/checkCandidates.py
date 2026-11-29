@@ -64,7 +64,10 @@ def check_candidate(scraper: JobScraper, company) -> tuple[str, int]:
     so links to landing pages or shop pages are not counted.
     """
     careers_url = scraper.find_careers_url(company.website) or ""
-    links = scraper.extract_job_links(careers_url) if careers_url else []
+    try:
+        links = scraper.extract_job_links(careers_url) if careers_url else []
+    except Exception:
+        return "", 0  # the careers page could not be read
     postings = 0
     for link in links[:MAX_LINKS_CHECKED]:
         if not looks_like_job_posting(link, careers_url=careers_url, has_job_schema=True):

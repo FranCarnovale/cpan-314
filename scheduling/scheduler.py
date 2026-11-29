@@ -3,7 +3,8 @@ Weekly scraping cycle.
 
 Every Monday at 8 a.m. (Toronto time) the scheduler:
 1. scrapes every company's careers page for new postings,
-2. marks postings that employers have taken down as removed,
+2. marks postings as removed once they have been missing from their
+   company's careers page for two runs in a row,
 3. rebuilds the job market report, and
 4. emails a summary of new and removed postings to the stakeholder and the
    newsletter coordinator.
@@ -350,6 +351,9 @@ class Scheduler:
 
     def send_completion_notification(self, cycle: CycleResult) -> str:
         subject, body = build_summary_email(cycle)
+        # Latest summary is also kept as a file, so it can be read without the email.
+        REPORTS_DIR.mkdir(exist_ok=True)
+        (REPORTS_DIR / "weekly_summary.txt").write_text(f"{subject}\n\n{body}", encoding="utf-8")
         return self.notifier.send(self.settings.summary_recipients, subject, body,
                                   [REPORTS_DIR / name for name in ATTACHMENTS])
 

@@ -64,7 +64,7 @@ jobs:
         run: |
           git config user.name "weekly-scrape"
           git config user.email "weekly-scrape@users.noreply.github.com"
-          git add jobs.csv run_history.json reports/*.md reports/*.html reports/visualizations
+          git add jobs.csv run_history.json reports/*.md reports/*.html reports/*.txt reports/job_status.json reports/visualizations
           git add -f claude_usage.json 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "Nothing changed."

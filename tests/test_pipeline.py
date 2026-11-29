@@ -535,23 +535,32 @@ class RemovedPostingTests(unittest.TestCase):
         manager.write_companies([make_company()])
         return manager
 
-    def test_removed_postings_are_marked_and_come_back_when_listed_again(self):
+    def test_postings_are_removed_after_two_missing_runs_and_come_back_when_listed(self):
         from jobScraper.run_job_scraper import CompanyResult, mark_removed_jobs
         with tempfile.TemporaryDirectory() as folder:
             manager = self.manager(folder)
+            status = Path(folder) / "job_status.json"
             manager.append_job(make_job(job_id="a", job_url="https://acme.example/jobs/1"))
             manager.append_job(make_job(job_id="b", job_url="https://acme.example/jobs/2"))
 
-            listed = CompanyResult("acme", "Acme Drones", job_links=["https://acme.example/jobs/1"])
-            removed = mark_removed_jobs(manager, [listed], today="2026-11-30")
-            self.assertEqual([job.job_id for job in removed], ["b"])
-            self.assertEqual({j.job_id: j.removed_date for j in manager.read_jobs()},
-                             {"a": "", "b": "2026-11-30"})
+            def run(links, today):
+                result = CompanyResult("acme", "Acme Drones", job_links=links)
+                return mark_removed_jobs(manager, [result], today=today, status_file=status)
 
-            back = CompanyResult("acme", "Acme Drones", job_links=["https://acme.example/jobs/2"])
-            mark_removed_jobs(manager, [back], today="2026-12-07")
-            self.assertEqual({j.job_id: j.removed_date for j in manager.read_jobs()},
-                             {"a": "2026-12-07", "b": ""})
+            def removed_dates():
+                return {j.job_id: j.removed_date for j in manager.read_jobs()}
+
+            self.assertEqual(run(["https://acme.example/jobs/1"], "2026-11-30"), [])  # missing once
+            self.assertEqual(removed_dates(), {"a": "", "b": ""})
+            removed = run(["https://acme.example/jobs/1"], "2026-12-07")             # missing twice
+            self.assertEqual([job.job_id for job in removed], ["b"])
+            self.assertEqual(removed_dates(), {"a": "", "b": "2026-12-07"})
+
+            run(["https://acme.example/jobs/2"], "2026-12-14")  # b is back, a missing once
+            self.assertEqual(removed_dates(), {"a": "", "b": ""})
+            run(["https://acme.example/jobs/1", "https://acme.example/jobs/2"], "2026-12-21")
+            run(["https://acme.example/jobs/2"], "2026-12-28")  # a's count was reset, so only once again
+            self.assertEqual(removed_dates(), {"a": "", "b": ""})
 
     def test_a_site_that_failed_never_removes_postings(self):
         from jobScraper.run_job_scraper import CompanyResult, mark_removed_jobs
@@ -559,7 +568,9 @@ class RemovedPostingTests(unittest.TestCase):
             manager = self.manager(folder)
             manager.append_job(make_job())
             failed = CompanyResult("acme", "Acme Drones", ok=False, error="site down")
-            self.assertEqual(mark_removed_jobs(manager, [failed]), [])
+            status = Path(folder) / "job_status.json"
+            for _ in range(3):
+                self.assertEqual(mark_removed_jobs(manager, [failed], status_file=status), [])
             self.assertTrue(manager.read_jobs()[0].is_active)
 
     def test_scrape_carries_on_after_a_company_fails(self):
@@ -567,16 +578,20 @@ class RemovedPostingTests(unittest.TestCase):
         from jobScraper import run_job_scraper
         with tempfile.TemporaryDirectory() as folder:
             manager = self.manager(folder)
-            manager.write_companies([make_company("acme"), make_company("beta")])
+            manager.write_companies([make_company("acme"), make_company("beta"), make_company("gamma")])
             manager.append_job(make_job(company_id="beta", job_id="beta_1"))
             scraper = mock.Mock()
-            scraper.find_careers_url.side_effect = [RuntimeError("boom"), "https://beta.example/careers"]
-            scraper.extract_job_links.return_value = []  # beta lists nothing but has saved jobs
+            scraper.find_careers_url.side_effect = [RuntimeError("boom"), "https://beta.example/careers",
+                                                    "https://gamma.example/careers"]
+            # beta lists nothing but has saved jobs; gamma's page cannot be read
+            scraper.extract_job_links.side_effect = [[], ConnectionError("timed out")]
             with mock.patch.object(run_job_scraper, "JobScraper", return_value=scraper):
                 results = run_job_scraper.scrape(manager)
-            self.assertEqual([(r.company_id, r.ok) for r in results], [("acme", False), ("beta", False)])
+            self.assertEqual([(r.company_id, r.ok) for r in results],
+                             [("acme", False), ("beta", False), ("gamma", False)])
             self.assertIn("boom", results[0].error)
             self.assertIn("saved postings kept", results[1].error)
+            self.assertIn("could not read the careers page: timed out", results[2].error)
 
     def test_report_leaves_out_removed_postings_and_counts_them(self):
         jobs = [make_job(job_id="a"), make_job(job_id="b", removed_date="2026-11-01")]
@@ -766,6 +781,8 @@ class SchedulerTests(unittest.TestCase):
             mock.patch.object(module, "generate_report",
                               return_value=AnalyticsEngine([], {}).generate_report()),
             mock.patch.object(module, "USAGE_FILE", Path(folder) / "usage.json"),
+            mock.patch.object(module, "REPORTS_DIR", Path(folder)),
+            mock.patch.object(module, "mark_removed_jobs", return_value=[]),
         ]
         for patch in patches:
             patch.start()
@@ -783,6 +800,7 @@ class SchedulerTests(unittest.TestCase):
             self.assertIn("X Corp: down", body)
             self.assertIn("Spending this month: $0.00 of $50.00", body)
             self.assertEqual(scheduler._load_history()[-1]["failed_companies"], {"x": "down"})
+            self.assertIn("X Corp: down", (Path(folder) / "weekly_summary.txt").read_text())
 
     def test_crash_or_every_site_failing_sends_a_failure_email(self):
         from jobScraper.run_job_scraper import CompanyResult

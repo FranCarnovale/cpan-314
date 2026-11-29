@@ -112,7 +112,7 @@ Pages that are not a single job posting (careers landing pages, benefits pages a
 
 If one company's site fails, the run notes it and carries on with the next company.
 
-After scraping, postings that are no longer listed on their company's careers page get a `removed_date` and are left out of the report. This only happens for companies whose page was read successfully, so a site that is down never makes its postings look removed. A posting that shows up again becomes active again.
+Postings that employers take down are tracked by the weekly run (see below), not by a manual scraper run.
 
 When scraping finishes, the report is written to `reports/job_market_report.md`, `reports/job_market_report.html` and `reports/visualizations/`. `reports/job_board_page.html` is a simple page with the main charts and the 20 newest postings, the starting point for putting the report on the job board. A short list of everything that needs a person to check it is also written to `reports/flagged_for_review.md`, ready to go into the weekly summary email.
 
@@ -168,7 +168,7 @@ python -m jobScraper.run_job_scraper --refresh
 
 ### Weekly run (scheduler)
 
-Every Monday at 8 a.m. Toronto time the scheduler scrapes every company, marks removed postings, rebuilds the report and emails a summary. The summary goes to the stakeholder and the newsletter coordinator and covers:
+Every Monday at 8 a.m. Toronto time the scheduler scrapes every company, marks removed postings, rebuilds the report and emails a summary. The summary goes to the stakeholder and the newsletter coordinator, and the latest one is also saved to `reports/weekly_summary.txt`. It covers:
 
 - new postings and postings removed by employers
 - totals, and how many jobs and companies are flagged for review (with `flagged_for_review.md` and the HTML report attached)
@@ -184,6 +184,18 @@ python -m scheduling.scheduler                    # keep running and wait for ea
 ```
 
 `--companies` limits a test run to some company_ids, as with the scraper. Every run is recorded in `run_history.json`.
+
+#### Removed postings
+
+A posting is not marked as removed the first time it disappears. Each weekly run compares the saved postings with what each careers page lists now, and counts in `reports/job_status.json` how many runs in a row each posting has been missing:
+
+```
+Listed this week          -> missing_runs = 0
+Missing once              -> missing_runs = 1
+Missing on the next run   -> missing_runs = 2, posting marked removed
+```
+
+A removed posting gets a `removed_date` in `jobs.csv` and is left out of the report. If it is listed again, its count goes back to 0 and it becomes active again. Companies whose site could not be read are skipped, so a site that is down never makes its postings look removed.
 
 Email settings are read from environment variables. When `SMTP_HOST` or `EMAIL_FROM` is missing, emails are saved to `reports/outbox/` instead of being sent.
 

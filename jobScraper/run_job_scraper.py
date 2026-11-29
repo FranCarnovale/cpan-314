@@ -1,4 +1,5 @@
 import argparse
+import json
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -166,12 +167,16 @@ def _scrape_company(company, result: CompanyResult, scraper: JobScraper, parser:
     print(f"  Careers URL: {careers_url}")
 
     drone_only = is_drone_program_employer(company)
-    job_links = scraper.extract_job_links(careers_url, keywords=DRONE_SEARCH_TERMS if drone_only else None)
+    try:
+        job_links = scraper.extract_job_links(careers_url, keywords=DRONE_SEARCH_TERMS if drone_only else None)
+    except Exception as error:
+        result.ok, result.error = False, f"could not read the careers page: {error}"
+        return
     print(f"  Found {len(job_links)} job link(s)." + (" (drone roles only)" if drone_only else ""))
 
-    # The scraper returns no links both when a board is empty and when the page
-    # failed to load. If we already have postings for this company, assume the
-    # page failed rather than mark every one of them as taken down.
+    # A page that loads but lists nothing is more often a changed page layout
+    # than a company with no openings. If we already have postings for this
+    # company, treat it as a failure rather than start marking them removed.
     if not job_links and has_saved_jobs:
         result.ok, result.error = False, "careers page listed no postings; saved postings kept"
         return
@@ -228,16 +233,28 @@ def _scrape_company(company, result: CompanyResult, scraper: JobScraper, parser:
     print(f"  {saved}/{len(job_links)} new jobs saved for {company.name}.")
 
 
-def mark_removed_jobs(csv_manager: CSVManager, results: list[CompanyResult],
-                      today: str | None = None) -> list[Job]:
+# A posting must be missing from this many runs in a row before it counts as
+# removed, so one bad page load does not take it off the board.
+REMOVAL_CONFIRM_RUNS = 2
+JOB_STATUS_FILE = PROJECT_ROOT / "reports" / "job_status.json"
+
+
+def mark_removed_jobs(csv_manager: CSVManager, results: list[CompanyResult], today: str | None = None,
+                      status_file: Path = JOB_STATUS_FILE, confirm_runs: int = REMOVAL_CONFIRM_RUNS) -> list[Job]:
     """
-    Marks saved postings that are no longer listed on their company's careers
-    page as removed (removed_date = today) and returns the newly removed ones.
-    Only companies whose page was read successfully are checked, so a site
-    that is down never makes its postings look removed. A posting that shows
-    up again is made active again.
+    Counts, per posting, how many runs in a row it has been missing from its
+    company's careers page (kept in reports/job_status.json). Once it reaches
+    confirm_runs, the posting gets removed_date = today; the newly removed
+    postings are returned. Only companies whose page was read successfully are
+    checked, so a site that is down never makes its postings look removed. A
+    posting that shows up again has its count reset and is made active again.
     """
     today = today or date.today().isoformat()
+    try:
+        status = json.loads(Path(status_file).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        status = {}
+
     listed = {result.company_id: set(result.job_links) for result in results if result.ok}
     jobs = csv_manager.read_jobs()
     removed, changed = [], False
@@ -245,13 +262,22 @@ def mark_removed_jobs(csv_manager: CSVManager, results: list[CompanyResult],
         links = listed.get(str(job.company_id))
         if links is None:
             continue
-        if job.is_active and job.job_url not in links:
-            job.removed_date = today
-            removed.append(job)
-            changed = True
-        elif not job.is_active and job.job_url in links:
-            job.removed_date = ""
-            changed = True
+        job_status = status.setdefault(job.job_id, {"missing_runs": 0, "removed": False})
+        if job.job_url in links:
+            job_status.update(missing_runs=0, removed=False)
+            if not job.is_active:
+                job.removed_date = ""
+                changed = True
+        elif job.is_active:
+            job_status["missing_runs"] += 1
+            if job_status["missing_runs"] >= confirm_runs:
+                job_status["removed"] = True
+                job.removed_date = today
+                removed.append(job)
+                changed = True
+
+    Path(status_file).parent.mkdir(parents=True, exist_ok=True)
+    Path(status_file).write_text(json.dumps(status, indent=4, sort_keys=True), encoding="utf-8")
     if changed:
         csv_manager.write_jobs(jobs)
     return removed
@@ -346,10 +372,9 @@ def main() -> None:
     if args.refresh:
         refresh(csv_manager, claude)
     elif not args.report_only:
-        results = scrape(csv_manager, claude, only=args.companies)
-        removed = mark_removed_jobs(csv_manager, results)
-        if removed:
-            print(f"{len(removed)} posting(s) no longer listed by their employer were marked as removed.")
+        # Removed postings are only tracked by the weekly run (scheduling/scheduler.py),
+        # so a manual run does not count towards the runs needed to confirm a removal.
+        scrape(csv_manager, claude, only=args.companies)
 
     if claude.checked:
         report = claude.client.get_cost_report() if claude.client else {}
