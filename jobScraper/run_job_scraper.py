@@ -40,26 +40,28 @@ class ClaudeCheck:
     def enabled(self) -> bool:
         return self.client is not None
 
-    def apply(self, job: Job, job_text: str) -> None:
+    def apply(self, job: Job, job_text: str) -> bool:
+        """Returns True only when Claude answered and the result was merged."""
         if not self.enabled:
-            return
+            return False
         try:
             result = self.client.extract_job_data(job_text, title=job.title, company_name=job.company_name)
         except BudgetExceededError as error:
             print(f"  {error}")
             self.client = None
-            return
+            return False
         except (ImportError, ValueError) as error:
             print(f"  Claude check skipped for {job.title}: {error}")
             if isinstance(error, ImportError):
                 self.client = None
-            return
+            return False
         except Exception as error:  # network or API errors: keep the keyword result
             print(f"  Claude check failed for {job.title}: {error}")
-            return
+            return False
 
         merge_claude_result(job, result)
         self.checked += 1
+        return True
 
 
 def merge_claude_result(job: Job, result: dict) -> None:

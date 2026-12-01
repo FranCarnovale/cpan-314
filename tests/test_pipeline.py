@@ -640,6 +640,7 @@ class ClaudeSampleTests(unittest.TestCase):
 
         def check(job, text):
             job.certifications_required = "Transport Canada Advanced RPAS"
+            return True
 
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "sample.csv"
@@ -648,6 +649,18 @@ class ClaudeSampleTests(unittest.TestCase):
         self.assertEqual(row["claude_certifications"], "Transport Canada Advanced RPAS")
         self.assertEqual(row["reviewer_correct"], "")
         self.assertEqual(jobs[0].certifications_required, "")
+
+    def test_postings_claude_did_not_check_are_not_written(self):
+        from unittest import mock
+        from clients.claude_sample_review import run_sample
+        from jobScraper.run_job_scraper import ClaudeCheck
+        client = mock.Mock()
+        client.extract_job_data.side_effect = ImportError("No module named 'anthropic'")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "sample.csv"
+            jobs = [make_job(job_id="j1"), make_job(job_id="j2")]
+            self.assertEqual(run_sample(jobs, lambda job: "text", ClaudeCheck(client).apply, output=output), 0)
+            self.assertFalse(output.exists())
 
     def test_score_needs_every_row_marked_and_90_percent(self):
         from clients.claude_sample_review import SAMPLE_HEADERS, score

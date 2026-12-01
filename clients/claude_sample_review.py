@@ -101,8 +101,10 @@ def sample_row(original: Job, checked: Job) -> dict:
 def run_sample(jobs: list[Job], fetch_text, check, output: Path = SAMPLE_FILE, size: int = SAMPLE_SIZE) -> int:
     """
     fetch_text(job) returns the posting text; check(job, text) runs Claude on
-    the job in place. Writes the review file and returns how many postings
-    were checked. Postings whose page is gone are skipped.
+    the job in place and returns True when Claude answered. Only postings
+    Claude really checked are written, so a missing key or package can never
+    look like a passed review. Returns how many were checked; when that is
+    zero the review file is left alone.
     """
     rows = []
     for job in pick_sample(jobs, size):
@@ -111,9 +113,14 @@ def run_sample(jobs: list[Job], fetch_text, check, output: Path = SAMPLE_FILE, s
             print(f"  Skipped (page gone): {job.title}")
             continue
         checked = copy.deepcopy(job)
-        check(checked, text)
+        if not check(checked, text):
+            print(f"  Not checked by Claude: {job.title}")
+            continue
         rows.append(sample_row(job, checked))
         print(f"  Checked: [{rows[-1]['role_group']}] {job.title}")
+
+    if not rows:
+        return 0
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", newline="", encoding="utf-8") as f:
@@ -169,6 +176,9 @@ def main() -> None:
     count = run_sample(build_csv_manager().read_jobs(),
                        fetch_text=lambda job: scraper.extract_job_text(job.job_url).get("job_text", ""),
                        check=claude.apply)
+    if not count:
+        sys.exit("\nClaude did not check any postings, so no review file was written. See the messages above; "
+                 "usually the anthropic package is not installed or ANTHROPIC_API_KEY is not set.")
     print(f"\n{count} postings checked. Mark reviewer_correct (yes/no) in {SAMPLE_FILE}, "
           f"then run with --score.")
 

@@ -5,3 +5,4 @@ __pycache__/
 claude_usage.json
 reports/outbox/
 logs/
+.venv/
